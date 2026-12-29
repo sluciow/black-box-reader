@@ -14,7 +14,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/sluciow/black-box-reader/irsdk"
 	"github.com/sluciow/black-box-reader/ui"
 )
 
@@ -59,7 +58,6 @@ var (
 	destroyMenu     = user32.NewProc("DestroyMenu")
 	createMutex     = kernel32.NewProc("CreateMutexW")
 	ancestor        = user32.NewProc("GetAncestor")
-	systemMetrics   = user32.NewProc("GetSystemMetrics")
 	realPixels      = user32.NewProc("SetProcessDpiAwarenessContext")
 	getDeviceCaps   = gdi32.NewProc("GetDeviceCaps")
 	setPixels       = gdi32.NewProc("SetDIBitsToDevice")
@@ -161,7 +159,7 @@ var (
 	})
 )
 
-// simWindow is iRacing's own window, or 0. Only the reading goroutine calls it.
+// simWindow is iRacing's own window, or 0.
 func simWindow() uintptr {
 	simFound = 0
 	enumWindows.Call(enumerate, 0)
@@ -174,12 +172,6 @@ func inside(h uintptr) image.Rectangle {
 	clientRect.Call(h, uintptr(unsafe.Pointer(&r)))
 	toScreen.Call(h, uintptr(unsafe.Pointer(&at)))
 	return r.image().Add(image.Pt(int(at[0]), int(at[1])))
-}
-
-func wholeScreen() image.Rectangle {
-	get := func(n uintptr) int { v, _, _ := systemMetrics.Call(n); return int(int32(v)) }
-	x, y := get(76), get(77)
-	return image.Rect(x, y, x+get(78), y+get(79))
 }
 
 // inTheWay says if some other window covers the title.
@@ -219,10 +211,8 @@ type app struct {
 	log    diary
 	home   string
 
-	mu        sync.Mutex
-	s         state
-	lookFor   bool // "Find it again" was pressed
-	startTest bool // "Test frame rate" was pressed
+	mu sync.Mutex
+	s  state
 }
 
 var me *app
@@ -232,256 +222,6 @@ func (a *app) set(f func(s *state)) {
 	f(&a.s)
 	a.mu.Unlock()
 	invalidate.Call(a.hwnd, 0, 0)
-}
-
-const (
-	often     = 100 * time.Millisecond
-	testPart  = 5 * time.Second
-	testParts = 12
-	settling  = 2 * time.Second // iRacing's frame rate is an average, so the start of each part still has the last one in it
-)
-
-// watch reads the screen until the program closes.
-func (a *app) watch() {
-	runtime.LockOSThread()
-	var (
-		cam                camera
-		sim                uintptr
-		area               image.Rectangle
-		at                 spot
-		found              bool // it has a place to look
-		proven             bool // and has read a title there, so it isn't an old place that's no longer right
-		lastTitle          time.Time
-		nextSweep          time.Time
-		sweep              int
-		nextNote           time.Time
-		problem            string // why the last search couldn't see the game
-		steady             settle
-		looks              int
-		lookSum            float64
-		nextSim, nextFind  time.Time
-		lastUnsure         time.Time
-		game               *irsdk.Map
-		testFrom           time.Time
-		sum                [2]float64
-		count              [2]int
-		file               = filepath.Join(a.home, "place.json")
-		noteErr            = func(err error) { a.set(func(s *state) { s.note = "Couldn't write the log: " + err.Error() }) }
-		lastTick, tickSeen = -1, time.Time{}
-	)
-	for now := range time.Tick(often) {
-		a.mu.Lock()
-		again, press := a.lookFor, a.startTest
-		a.lookFor, a.startTest = false, false
-		a.mu.Unlock()
-
-		if now.After(nextSim) {
-			nextSim = now.Add(time.Second)
-			was, wasArea := sim, area
-			if sim = simWindow(); sim != 0 {
-				if m, _, _ := isMinimized.Call(sim); m == 0 {
-					area = inside(sim)
-				}
-			} else {
-				area = wholeScreen()
-			}
-			if sim != was || area.Size() != wasArea.Size() {
-				found, proven, problem, nextFind = false, false, "", now
-				if old, ok := remembered(file, area); ok && sim != 0 {
-					at, found = old, true
-				}
-			}
-			if game == nil {
-				game, _ = irsdk.Open()
-			}
-		}
-		if again {
-			found, proven, nextFind = false, false, now
-			a.set(func(s *state) { s.note = "Open any black box, and it'll be found." })
-		}
-
-		fps := 0.0
-		if game != nil {
-			if f, err := irsdk.Read(game.Mem); err == nil {
-				if f.Tick != lastTick {
-					lastTick, tickSeen = f.Tick, now
-				}
-				if n, ok := f.Num("FrameRate", 0); ok && now.Sub(tickSeen) < 3*time.Second {
-					fps = n
-				}
-			}
-			if now.Sub(tickSeen) > 5*time.Second && now.After(nextSim.Add(-often)) { // closed, or between sessions
-				game.Close()
-				game = nil
-			}
-		}
-
-		// The frame rate test turns reading on and off, five seconds at a time.
-		reading := true
-		if press {
-			switch {
-			case !testFrom.IsZero():
-				testFrom = time.Time{}
-				a.set(func(s *state) { s.testing, s.note = "", "Test stopped." })
-			case fps == 0 || !proven:
-				a.set(func(s *state) {
-					s.note = "To test the frame rate, be on track in iRacing with the black box found first."
-				})
-			default:
-				testFrom, sum, count = now, [2]float64{}, [2]int{}
-			}
-		}
-		if !testFrom.IsZero() {
-			part := int(now.Sub(testFrom) / testPart)
-			on := part % 2
-			if part >= testParts || fps == 0 {
-				testFrom = time.Time{}
-				note := "The test stopped, because iRacing stopped sending its frame rate."
-				if part >= testParts && count[0] > 0 && count[1] > 0 {
-					off, with := sum[0]/float64(count[0]), sum[1]/float64(count[1])
-					note = fmt.Sprintf("With reading: %.1f frames a second. Without: %.1f. If iRacing's frame rate is capped, both show the cap, so uncap it for a fair test.", with, off)
-					if err := a.log.add(now, note, reading0, 0, nil); err != nil {
-						noteErr(err)
-					}
-				}
-				a.set(func(s *state) { s.testing, s.note = "", note })
-			} else {
-				reading = on == 1
-				if now.Sub(testFrom)%testPart > settling {
-					sum[on] += fps
-					count[on]++
-				}
-				left := int((testParts*testPart - now.Sub(testFrom)).Seconds()) + 1
-				a.set(func(s *state) {
-					s.fps = fps
-					s.testing = fmt.Sprintf("Testing the frame rate: %d seconds left. Reading is %s.", left, [2]string{"off", "on"}[on])
-				})
-			}
-		}
-		if !reading {
-			continue
-		}
-
-		// An old place is only a hint, so until a title has been read there it keeps searching the whole window too.
-		if !proven && !now.Before(nextFind) {
-			nextFind = now.Add(2 * time.Second)
-			from := time.Now()
-			p, q, ok, wrong := a.look(&cam, area, sim, area)
-			if problem = wrong; ok {
-				at, found, proven, lastTitle = spot{p, area.Dx(), area.Dy()}, true, true, now
-				a.keep(file, at, sim != 0)
-				a.set(func(s *state) {
-					s.note = fmt.Sprintf("Found the title of %s, at %d%% of the usual size.", q.name, int(p.Scale*100+.5))
-				})
-			}
-			if sim != 0 && (ok || now.After(nextNote)) { // so the log shows what happened when it can't find the box
-				nextNote = now.Add(10 * time.Second)
-				what := fmt.Sprintf("searched %v, found %v at %d,%d size %.3f %s", area, ok, p.X, p.Y, p.Scale, wrong)
-				if err := a.log.add(now, what, q, float64(time.Since(from).Microseconds())/1000, nil); err != nil {
-					noteErr(err)
-				}
-			}
-		}
-		if !found {
-			steady = settle{}
-			a.set(func(s *state) {
-				s.found, s.name, s.unsure, s.fps, s.problem, s.strip = false, "", false, fps, problem, nil
-			})
-			continue
-		}
-
-		strip := at.Place.strip().Add(area.Min)
-		middle := image.Pt(strip.Min.X+strip.Dx()/2, strip.Min.Y+strip.Dy()/2)
-		if sim != 0 && inTheWay(sim, middle) {
-			steady = settle{}
-			if !testFrom.IsZero() { // it isn't reading, so there'd be nothing to compare
-				testFrom = time.Time{}
-				a.set(func(s *state) { s.testing, s.note = "", "The test stopped, because the black box got covered." })
-			}
-			a.set(func(s *state) {
-				s.found, s.fps, s.problem = true, fps, "Something is covering the black box, or iRacing is minimized."
-			})
-			continue
-		}
-		start := time.Now()
-		img, r := a.glance(&cam, &at.Place, area)
-		if img == nil {
-			a.set(func(s *state) { s.problem = "Windows wouldn't give a picture of the screen." })
-			continue
-		}
-		took := float64(time.Since(start).Microseconds()) / 1000
-		looks++
-		lookSum += took
-		average := lookSum / float64(looks)
-		if looks == 100 { // so it follows what it's like now
-			looks, lookSum = 50, lookSum/2
-		}
-		if !r.unsure && r.name != "" && r.scale != at.Place.Scale {
-			if r.score >= .9 {
-				at.Place.Scale = r.scale // a long title gives the size more exactly
-			}
-		}
-		if r.name != "" && !r.unsure {
-			if lastTitle = now; !proven {
-				proven = true
-				a.keep(file, at, sim != 0)
-			}
-		} else if proven && now.Sub(lastTitle) > 3*time.Second && now.After(nextSweep) {
-			// Most likely no box is open. It may also have been moved, so search the window a piece at a time, which is
-			// too little work at once to notice.
-			nextSweep = now.Add(500 * time.Millisecond)
-			const wide, step = 900, 500
-			x := area.Min.X + sweep*step
-			if sweep++; x+wide >= area.Max.X {
-				sweep = 0
-			}
-			if p, q, ok, _ := a.look(&cam, image.Rect(x, area.Min.Y, x+wide, area.Max.Y).Intersect(area), sim, area); ok {
-				at, lastTitle, steady = spot{p, area.Dx(), area.Dy()}, now, settle{}
-				a.keep(file, at, sim != 0)
-				a.set(func(s *state) { s.note = "The black box moved. Found it again." })
-				if sim != 0 {
-					what := fmt.Sprintf("moved to %d,%d size %.3f", p.X, p.Y, p.Scale)
-					if err := a.log.add(now, what, q, 0, nil); err != nil {
-						noteErr(err)
-					}
-				}
-				continue
-			}
-		}
-
-		changed := false
-		if !r.unsure {
-			changed = steady.see(r.name)
-		}
-		// Pictures are only kept while iRacing itself is on the screen there.
-		if sim != 0 {
-			what := ""
-			switch {
-			case changed:
-				what = "change"
-			case r.unsure && now.Sub(lastUnsure) > 2*time.Second:
-				what, lastUnsure = "not sure", now
-			case now.Sub(a.log.last) > 30*time.Second:
-				what = "check"
-			}
-			if what != "" {
-				a.log.last = now
-				if err := a.log.add(now, what, r, took, img); err != nil {
-					noteErr(err)
-				}
-			}
-		}
-		a.set(func(s *state) {
-			s.found, s.problem, s.name, s.unsure = proven, "", steady.now, r.unsure
-			if !proven {
-				s.problem = problem
-			}
-			s.guess, s.score, s.second, s.other, s.strip, s.look, s.fps = r.name, r.score, r.second, r.secondScore, img, average, fps
-			if changed {
-				s.changes++
-			}
-		})
-	}
 }
 
 // glance reads the title at a place, or above or below it, and moves the place along if the title has moved.
@@ -517,27 +257,34 @@ func (a *app) glance(cam *camera, at *place, area image.Rectangle) (*image.RGBA,
 }
 
 // remembered is the place from last time, if iRacing's window is still the same size.
-func remembered(file string, area image.Rectangle) (old spot, ok bool) {
-	b, err := os.ReadFile(file)
+func (a *app) remembered(area image.Rectangle) (old spot, ok bool) {
+	b, err := os.ReadFile(filepath.Join(a.home, "place.json"))
 	ok = err == nil && json.Unmarshal(b, &old) == nil && old.W == area.Dx() && old.H == area.Dy() && old.Place.Scale >= .6 && old.Place.Scale < 5
 	return
 }
 
-// once reads the open box a single time, for a button or a script. It gives "None" when no box is open, and an error when
-// it can't tell.
+// once reads the open box a single time. It gives "None" when no box is open, and an error when it can't tell.
 func (a *app) once() (string, error) {
+	r, _, err := a.see()
+	if err != nil {
+		return "", err
+	}
+	return orNone(r.name), nil
+}
+
+// see is one look at the screen, with the picture of what it read.
+func (a *app) see() (r reading, img *image.RGBA, err error) {
 	start := time.Now()
 	sim := simWindow()
 	if sim == 0 {
-		return "", errors.New("iRacing isn't running")
+		return r, nil, errors.New("iRacing isn't running")
 	}
 	if m, _, _ := isMinimized.Call(sim); m != 0 {
-		return "", errors.New("iRacing is minimized")
+		return r, nil, errors.New("iRacing is minimized")
 	}
 	var cam camera
-	area, file := inside(sim), filepath.Join(a.home, "place.json")
-	r, img := reading{}, (*image.RGBA)(nil)
-	at, ok := remembered(file, area)
+	area := inside(sim)
+	at, ok := a.remembered(area)
 	seen := false // the box's usual place was in view, so an overlay elsewhere on the screen doesn't matter
 	if ok {
 		s := at.Place.strip().Add(area.Min)
@@ -545,26 +292,30 @@ func (a *app) once() (string, error) {
 			img, r = a.glance(&cam, &at.Place, area)
 			if seen = img != nil; r.unsure {
 				a.log.add(time.Now(), "not sure", r, 0, img)
-				return "", fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
+				return r, img, fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
 			}
 			ok = seen && r.name != ""
 		}
 	}
 	if !ok { // nothing there, so look everywhere before saying that no box is open
-		p, q, found, problem := a.look(&cam, area, sim, area)
+		p, q, found, problem := a.look(&cam, sim, area)
 		if r = (reading{}); found {
-			r, at = q, spot{p, area.Dx(), area.Dy()}
-			a.keep(file, at, true)
+			r = q
+			a.keep(spot{p, area.Dx(), area.Dy()})
 			img = cam.take(p.strip().Add(area.Min))
 		} else if problem != "" && !seen {
-			return "", errors.New(problem)
+			return r, nil, errors.New(problem)
 		}
 	}
-	a.log.add(time.Now(), "once", r, float64(time.Since(start).Microseconds())/1000, img)
-	if r.name == "" {
-		return "None", nil
+	return r, img, a.logged(a.log.add(time.Now(), "looked", r, float64(time.Since(start).Microseconds())/1000, img))
+}
+
+// logged lets a look go on when the log can't be written, and says so in the window.
+func (a *app) logged(err error) error {
+	if err != nil {
+		a.set(func(s *state) { s.note = "Couldn't write in the folder it's in: " + err.Error() })
 	}
-	return r.name, nil
+	return nil
 }
 
 // obey does what a button or a script asked for.
@@ -650,24 +401,19 @@ func (a *app) press(key string) error {
 	return failed
 }
 
-// look searches part of iRacing's window for a title. The place it gives is counted from the window's corner.
-func (a *app) look(cam *camera, part image.Rectangle, sim uintptr, area image.Rectangle) (p place, r reading, ok bool, problem string) {
-	img := cam.wide(part)
+// look searches iRacing's whole window for a title. The place it gives is counted from the window's corner.
+func (a *app) look(cam *camera, sim uintptr, area image.Rectangle) (p place, r reading, ok bool, problem string) {
+	img := cam.wide(area)
 	if img == nil {
-		return p, r, false, "Windows wouldn't give a picture of the screen."
+		return p, r, false, "Windows wouldn't give a picture of the screen"
 	}
-	if sim != 0 && part == area && black(img) {
-		return p, r, false, "iRacing's picture comes out black. Set it to run in a borderless window, not full screen."
+	if black(img) {
+		return p, r, false, "iRacing's picture comes out black. Set it to run in a borderless window, not full screen"
 	}
 	var own rect // or it would find the title in its own picture
 	windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
-	blank(img, own.image().Sub(part.Min))
+	blank(img, own.image().Sub(area.Min))
 	p, r, ok = find(img)
-	p.X += part.Min.X - area.Min.X
-	p.Y += part.Min.Y - area.Min.Y
-	if sim == 0 {
-		return p, r, ok, ""
-	}
 	if ok {
 		s := p.strip().Add(area.Min)
 		if !inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)) {
@@ -675,20 +421,16 @@ func (a *app) look(cam *camera, part image.Rectangle, sim uintptr, area image.Re
 		}
 		r = reading{} // it's in another window, such as a picture of a black box
 	}
-	if part == area && a.hidden(sim, area) > .04 {
-		problem = "Another window is in front of iRacing. The black box can only be found where iRacing shows, so click iRacing first."
+	if a.hidden(sim, area) > .04 {
+		problem = "Another window is in front of iRacing. The black box can only be found where iRacing shows, so click iRacing first"
 	}
 	return p, r, false, problem
 }
 
 // keep remembers the place for next time.
-func (a *app) keep(file string, at spot, game bool) {
-	if !game {
-		return
-	}
+func (a *app) keep(at spot) {
 	if b, err := json.Marshal(at); err == nil {
-		os.MkdirAll(a.home, 0o755)
-		os.WriteFile(file, b, 0o644)
+		os.WriteFile(filepath.Join(a.home, "place.json"), b, 0o644)
 	}
 }
 
@@ -730,14 +472,16 @@ func (a *app) click(id int) {
 		a.set(func(s *state) { s.keys, s.setting, s.note = false, "", "" })
 	case btnUsual:
 		a.bind("", "")
-	case btnFind:
-		a.mu.Lock()
-		a.lookFor = true
-		a.mu.Unlock()
-	case btnTest:
-		a.mu.Lock()
-		a.startTest = true
-		a.mu.Unlock()
+	case btnLook:
+		a.set(func(s *state) { s.note = "" })
+		start := time.Now()
+		r, img, err := a.see()
+		a.set(func(s *state) {
+			s.looked, s.problem, s.r, s.strip, s.took = true, "", r, img, time.Since(start)
+			if err != nil {
+				s.problem = strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + "."
+			}
+		})
 	case btnDeck:
 		dir, err := a.makeButtons()
 		if err != nil {
@@ -847,7 +591,7 @@ func (a *app) makeButtons() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(a.home, "Stream Deck")
+	dir := filepath.Join(a.home, deckFolder)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -920,11 +664,12 @@ func main() {
 	if realPixels.Find() == nil {
 		realPixels.Call(^uintptr(3)) // each screen's real pixels, or a scaled screen would come out blurred
 	}
-	base, err := os.UserHomeDir()
+	exe, err := os.Executable()
 	if err != nil {
-		base = os.TempDir()
+		exe = os.Args[0]
 	}
-	home := filepath.Join(base, "BlackBoxReader")
+	home := homeOf(exe)
+	bringOver(home)
 	me = &app{home: home, log: diary{dir: filepath.Join(home, "log")}}
 	if old, err := filepath.Glob(filepath.Join(me.log.dir, "*.png")); err == nil {
 		me.log.pictures = len(old)
@@ -963,13 +708,12 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.6"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.7"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
 	}
 	me.hwnd = h
-	go me.watch()
 	var m [8]uint64 // a MSG is 48 bytes
 	for {
 		if r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0); int32(r) <= 0 {
