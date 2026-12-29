@@ -17,7 +17,7 @@ import (
 	"github.com/sluciow/black-box-reader/ui"
 )
 
-// It looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. The only key it ever
+// It looks at the screen, the way a screenshot does. The only key it ever
 // presses is a box's own. It sends nothing anywhere, except a role to SimHub on the same PC.
 
 var (
