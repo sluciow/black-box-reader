@@ -13,10 +13,10 @@ func TestParse(t *testing.T) {
 		bad  bool
 	}{
 		{args: []string{"-read"}, want: order{read: true}},
-		{args: []string{"-open", "Fuel"}, want: order{open: "Fuel", key: chord{key: 0x73}}},
-		{args: []string{"-open", "pit stop adjustments"}, want: order{open: "Pit-Stop Adjustments", key: chord{key: 0x76}}},
-		{args: []string{"-open", "Weather", "-key", "ctrl+shift+w"}, want: order{open: "Weather", key: chord{[]int{0x11, 0x10}, 'W'}}},
-		{args: []string{"-key", "F24", "-open", "Radio"}, want: order{open: "Radio", key: chord{key: 0x87}}},
+		{args: []string{"-open", "Fuel"}, want: order{open: "Fuel"}},
+		{args: []string{"-open", "pit stop adjustments"}, want: order{open: "Pit-Stop Adjustments"}},
+		{args: []string{"-open", "Weather", "-key", "ctrl+shift+w"}, want: order{open: "Weather", key: "ctrl+shift+w"}},
+		{args: []string{"-key", "F24", "-open", "Radio"}, want: order{open: "Radio", key: "F24"}},
 		{args: []string{"-open"}, bad: true},
 		{args: []string{"-open", "Tire", "Info"}, bad: true},
 		{args: []string{"-open", "Fuel", "-key", "F25"}, bad: true},
@@ -39,9 +39,9 @@ func TestParse(t *testing.T) {
 
 func TestFromName(t *testing.T) {
 	for file, want := range map[string]order{
-		`C:\Users\me\Open Fuel.exe`:         {open: "Fuel", key: chord{key: 0x73}},
-		"open tire info.EXE":                {open: "Tire Info", key: chord{key: 0x75}},
-		"Open Fuel with Ctrl+F4.exe":        {open: "Fuel", key: chord{[]int{0x11}, 0x73}},
+		`C:\Users\me\Open Fuel.exe`:         {open: "Fuel"},
+		"open tire info.EXE":                {open: "Tire Info"},
+		"Open Fuel with Ctrl+F4.exe":        {open: "Fuel", key: "Ctrl+F4"},
 		`D:\Open source\BlackBoxReader.exe`: {},
 		"BlackBoxReader (1).exe":            {},
 	} {
@@ -76,7 +76,7 @@ func (g *game) once() (string, error) {
 	return g.shown, g.err
 }
 func (g *game) rest() {}
-func (g *game) press(chord) error {
+func (g *game) press(string) error {
 	if g.presses++; g.open == g.box {
 		g.open = "None"
 	} else {
@@ -94,17 +94,17 @@ func TestOpenBox(t *testing.T) {
 			want = 0
 		}
 		for range 3 { // however often the button is pushed, Fuel stays open
-			if _, err := openBox(g, "Fuel", chord{}); err != nil || g.open != "Fuel" || g.presses != want {
+			if _, err := openBox(g, "Fuel", "F4"); err != nil || g.open != "Fuel" || g.presses != want {
 				t.Errorf("from %s: %s open, %d presses, %v", before, g.open, g.presses, err)
 			}
 		}
 	}
 	g := &game{open: "Fuel", box: "Fuel", err: errors.New("covered")}
-	if _, err := openBox(g, "Fuel", chord{}); err == nil || g.presses != 0 {
+	if _, err := openBox(g, "Fuel", "F4"); err == nil || g.presses != 0 {
 		t.Errorf("pressed %d keys without being able to see, %v", g.presses, err)
 	}
 	g = &game{open: "None", box: "Radio"}
-	if _, err := openBox(g, "Fuel", chord{}); err == nil || g.presses != 1 {
+	if _, err := openBox(g, "Fuel", "F4"); err == nil || g.presses != 1 {
 		t.Errorf("the wrong key: %d presses, %v", g.presses, err)
 	}
 }

@@ -25,7 +25,7 @@ The buttons:
 - **Find it again:** it searches by itself if you move the box, but this makes it start over right away.
 - **Test frame rate:** takes a minute, on track, and compares your frame rate with reading on and off. Uncap your frame
   rate first, or both show the cap.
-- **Make Stream Deck buttons:** see below.
+- **Keys** and **Make Stream Deck buttons:** see below.
 - **Save log to send:** makes `black-box-log.zip`, to attach to an issue.
 
 ## A button that opens a box and never closes it
@@ -39,11 +39,13 @@ needed: if Fuel is open it does nothing, and otherwise it presses Fuel's key onc
 
 - **iRacing has to be the window you're in**, with the black box in view.
 - **When it can't tell which box is open, it presses nothing.** The reason goes in the log.
-- **It uses iRacing's usual keys**, F1 to F11. If you've changed one, rename the file with the key, such as
-  `Open Fuel with Ctrl+F4.exe`. It can press F1 to F24, letters and numbers, with Ctrl, Shift or Alt.
+- **It starts with iRacing's usual keys**, F1 to F11. If yours are different, press **Keys**, click a box and press its
+  key, with Ctrl, Shift or Alt if you like. The buttons you've already made use the new key right away.
+- **SimHub's Control Mapper:** set a key here that nothing else uses, and give that same key to the role in SimHub. This
+  hasn't been tried yet.
 - **After updating the program**, press the button again to update the files.
 
-From a script, `BlackBoxReader.exe -open Fuel -key F4` does the same, and `BlackBoxReader.exe -read` prints the open box.
+From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for another key), and `BlackBoxReader.exe -read` prints the open box.
 Neither needs the window to be running.
 
 ## How it works

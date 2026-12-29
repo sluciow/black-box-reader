@@ -25,14 +25,22 @@ type state struct {
 	note    string      // what the last button did
 	changes int
 	testing string // how the frame rate test is going, or empty
+
+	keys    bool // the Keys page is open
+	binds   binds
+	setting string // the box that's waiting for a key, or empty
 }
 
 const (
-	viewW, viewH = 440, 464
+	viewW, viewH = 440, 484
 	btnFind      = iota
 	btnTest
 	btnSave
 	btnDeck
+	btnKeys
+	btnDone
+	btnUsual
+	btnKey = 100 // and the box's number
 )
 
 type button struct {
@@ -42,6 +50,17 @@ type button struct {
 }
 
 func buttons(s state) []button {
+	if s.keys {
+		out := []button{{btnUsual, 16, 440, 250, 32, "Use iRacing's usual keys"}, {btnDone, 276, 440, 148, 32, "Done"}}
+		for i, t := range titles {
+			label, y := s.binds.of(t.name), 62+float64(i)*30
+			if s.setting == t.name {
+				label = "Press a key…"
+			}
+			out = append(out, button{btnKey + i, 224, y, 200, 26, label})
+		}
+		return out
+	}
 	test := "Test frame rate"
 	if s.testing != "" {
 		test = "Stop the test"
@@ -50,13 +69,29 @@ func buttons(s state) []button {
 		{btnFind, 16, 372, 116, 34, "Find it again"},
 		{btnTest, 142, 372, 134, 34, test},
 		{btnSave, 286, 372, 138, 34, "Save log to send"},
-		{btnDeck, 16, 414, 408, 34, "Make Stream Deck buttons"},
+		{btnKeys, 16, 414, 116, 34, "Keys"},
+		{btnDeck, 142, 414, 282, 34, "Make Stream Deck buttons"},
 	}
 }
 
 func view(c *ui.Canvas, s state) {
 	th := ui.Dark
 	c.Clear(th.Paper)
+	defer func() {
+		for _, b := range buttons(s) {
+			col, ink := th.Sel, th.Ink
+			if s.keys && b.id >= btnKey && titles[b.id-btnKey].name == s.setting {
+				col, ink = th.Orange, th.OnOrange
+			}
+			label := c.Fit(ui.Strong, 13, b.w-12, b.label)
+			c.Box(b.x, b.y, b.w, b.h, 8, col)
+			c.Write(ui.Strong, 13, ink, b.x+(b.w-c.Width(ui.Strong, 13, label))/2, b.y, b.h, label)
+		}
+	}()
+	if s.keys {
+		viewKeys(c, s)
+		return
+	}
 	big, col := "None", th.Ink2
 	switch {
 	case s.problem != "":
@@ -116,9 +151,19 @@ func view(c *ui.Canvas, s state) {
 			c.Write(ui.Text, 13, th.Link, 16, 306+float64(i)*18, 18, l)
 		}
 	}
-	for _, b := range buttons(s) {
-		c.Box(b.x, b.y, b.w, b.h, 8, th.Sel)
-		c.Write(ui.Strong, 13, th.Ink, b.x+(b.w-c.Width(ui.Strong, 13, b.label))/2, b.y, b.h, b.label)
+}
+
+func viewKeys(c *ui.Canvas, s state) {
+	th := ui.Dark
+	c.Write(ui.Title, 22, th.Ink, 16, 6, 30, "Keys")
+	c.Write(ui.Text, 13, th.Ink2, 16, 36, 20, "Click a key to change it. Use the same key in iRacing.")
+	for i, t := range titles {
+		c.Write(ui.Text, 14, th.Ink, 16, 62+float64(i)*30, 26, t.name)
+	}
+	for i, l := range c.Wrap(ui.Text, 13, viewW-32, s.note) {
+		if i < 2 {
+			c.Write(ui.Text, 13, th.Link, 16, 396+float64(i)*18, 18, l)
+		}
 	}
 }
 

@@ -18,8 +18,8 @@ import (
 	"github.com/sluciow/black-box-reader/ui"
 )
 
-// It looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. The only key it ever presses is
-// the one for -open. It sends nothing anywhere.
+// It looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. The only key it ever
+// presses is a box's own. It sends nothing anywhere.
 
 var (
 	user32   = syscall.NewLazyDLL("user32.dll")
@@ -52,6 +52,7 @@ var (
 	inFront         = user32.NewProc("GetForegroundWindow")
 	sendInput       = user32.NewProc("SendInput")
 	keyMeans        = user32.NewProc("MapVirtualKeyW")
+	keyState        = user32.NewProc("GetKeyState")
 	createMutex     = kernel32.NewProc("CreateMutexW")
 	ancestor        = user32.NewProc("GetAncestor")
 	systemMetrics   = user32.NewProc("GetSystemMetrics")
@@ -576,6 +577,9 @@ func (a *app) obey(args []string) (string, error) {
 	if h, _, e := createMutex.Call(0, 0, uintptr(unsafe.Pointer(utf("BlackBoxReaderOpen")))); h == 0 || e == syscall.Errno(alreadyThere) {
 		return "", errors.New("Pressed nothing: the last push is still being dealt with")
 	}
+	if o.key == "" {
+		o.key = loadBinds(a.home).of(o.open)
+	}
 	say, err := openBox(a, o.open, o.key)
 	if err == nil {
 		a.log.add(time.Now(), say, reading0, 0, nil)
@@ -586,7 +590,11 @@ func (a *app) obey(args []string) (string, error) {
 func (a *app) rest() { time.Sleep(60 * time.Millisecond) }
 
 // press presses a key in iRacing, the way a keyboard does. It won't if some other program would get it.
-func (a *app) press(c chord) error {
+func (a *app) press(key string) error {
+	c, err := parseKey(key)
+	if err != nil {
+		return err
+	}
 	front, _, _ := inFront.Call()
 	if front == 0 || front != simWindow() {
 		return errors.New("iRacing isn't the window you're in, so click it first")
@@ -605,6 +613,9 @@ func (a *app) press(c chord) error {
 	send := func(vk int, up bool) error {
 		scan, _, _ := keyMeans.Call(uintptr(vk), 0)
 		in := input{kind: 1, scan: uint16(scan), flags: 8} // by its place on the keyboard, which games look at
+		if extended(vk) {
+			in.flags |= 1
+		}
 		if up {
 			in.flags |= 2
 		}
@@ -692,7 +703,21 @@ func blank(img *image.RGBA, r image.Rectangle) {
 }
 
 func (a *app) click(id int) {
+	if id >= btnKey {
+		box := titles[id-btnKey].name
+		a.set(func(s *state) {
+			s.setting, s.note = box, "Press the key for "+box+", with Ctrl, Shift or Alt if you like. Esc leaves it as it was."
+		})
+		return
+	}
 	switch id {
+	case btnKeys:
+		b := loadBinds(a.home)
+		a.set(func(s *state) { s.keys, s.binds, s.setting, s.note = true, b, "", "" })
+	case btnDone:
+		a.set(func(s *state) { s.keys, s.setting, s.note = false, "", "" })
+	case btnUsual:
+		a.bind("", "")
 	case btnFind:
 		a.mu.Lock()
 		a.lookFor = true
@@ -724,6 +749,52 @@ func (a *app) click(id int) {
 		a.set(func(s *state) { s.note = "Saved black-box-log.zip. Its folder is open." })
 		shellExecute.Call(a.hwnd, 0, uintptr(unsafe.Pointer(utf(a.home))), 0, 0, 1)
 	}
+}
+
+// bind sets a box's key. With no box, they all go back to iRacing's usual keys.
+func (a *app) bind(box, key string) {
+	all := loadBinds(a.home)
+	note := "They're all back to iRacing's usual keys."
+	if box == "" {
+		all = binds{}
+	} else {
+		all[box] = key
+		note = "Saved. " + box + " is on " + key + ". Use the same key in iRacing."
+		if other := all.sharedWith(box); other != "" {
+			note = "Saved, but " + other + " is on " + key + " too. Change one of them."
+		}
+	}
+	if err := all.save(a.home); err != nil {
+		note = "Couldn't save it: " + err.Error()
+	}
+	a.set(func(s *state) { s.binds, s.setting, s.note = all, "", note })
+}
+
+// typed takes a key for the box that's waiting for one, and says if it did.
+func (a *app) typed(vk int) bool {
+	a.mu.Lock()
+	box := a.s.setting
+	a.mu.Unlock()
+	if box == "" {
+		return false
+	}
+	switch vk {
+	case 0x10, 0x11, 0x12, 0x5B, 0x5C: // only held so far
+		return true
+	case 0x1B:
+		a.set(func(s *state) { s.setting, s.note = "", "" })
+		return true
+	}
+	name := keyName(vk, func(vk int) bool {
+		n, _, _ := keyState.Call(uintptr(vk))
+		return n&0x8000 != 0
+	})
+	if name == "" {
+		a.set(func(s *state) { s.note = "It can't use that key. Press another, or Esc." })
+		return true
+	}
+	a.bind(box, name)
+	return true
 }
 
 // makeButtons copies the program once for each box. A copy opens the box it's named after.
@@ -784,6 +855,10 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case 0x0014: // the background, which paint covers
 		return 1
+	case 0x0100, 0x0104: // a key, and one with Alt or F10
+		if me.typed(int(wp)) {
+			return 0
+		}
 	case 0x0201: // a click
 		x, y := float64(int16(lp))/me.canvas.Scale, float64(int16(lp>>16))/me.canvas.Scale
 		me.mu.Lock()
@@ -848,7 +923,7 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.4"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.5"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
