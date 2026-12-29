@@ -157,7 +157,17 @@ const (
 // onPanel says if a title is on the black box's own dark background. Even over a white sky that stays dark, so this keeps
 // yellow things out on the track from passing for a title.
 func onPanel(s, t *plane, at image.Point, scale float64) bool {
-	d := int(math.Ceil(scale)) + 1 // just outside the title, clear of the letters' soft edges
+	d := int(math.Ceil(scale)) + 1 // clear of the letters' soft edges
+	return ring(s, image.Rect(at.X, at.Y, at.X+t.w, at.Y+t.h).Inset(1-d)) >= .8
+}
+
+// darkAround is the same check on something that hasn't been measured against a title yet, so it's less strict.
+func darkAround(p *plane, box image.Rectangle) bool {
+	return max(ring(p, box.Inset(-1)), ring(p, box.Inset(-3)), ring(p, box.Inset(-5))) >= .7
+}
+
+// ring is how much of the line just outside a rectangle is dark.
+func ring(s *plane, r image.Rectangle) float64 {
 	dark, all := 0, 0
 	see := func(x, y int) {
 		if x < 0 || y < 0 || x >= s.w || y >= s.h {
@@ -167,15 +177,15 @@ func onPanel(s, t *plane, at image.Point, scale float64) bool {
 			dark++
 		}
 	}
-	for x := at.X - d; x < at.X+t.w+d; x++ {
-		see(x, at.Y-d)
-		see(x, at.Y+t.h-1+d)
+	for x := r.Min.X; x < r.Max.X; x++ {
+		see(x, r.Min.Y-1)
+		see(x, r.Max.Y)
 	}
-	for y := at.Y - d + 1; y < at.Y+t.h-1+d; y++ {
-		see(at.X-d, y)
-		see(at.X+t.w-1+d, y)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		see(r.Min.X-1, y)
+		see(r.Max.X, y)
 	}
-	return dark*10 >= all*8
+	return float64(dark) / float64(max(all, 1))
 }
 
 type reading struct {
@@ -290,6 +300,9 @@ func search(img *image.RGBA, least, most float64, sizes ...float64) (place, read
 	var where place
 	for _, box := range clumps(p) {
 		w, h := float64(box.Dx()), float64(box.Dy())
+		if !darkAround(p, box) {
+			continue // scenery, and there can be a lot of it
+		}
 		s := newPlane(box.Dx()+2*edge, box.Dy()+2*edge)
 		s.light = make([]uint8, len(s.v))
 		for y := range s.h {

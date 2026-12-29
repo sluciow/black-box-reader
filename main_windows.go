@@ -223,7 +223,13 @@ func (a *app) watch() {
 		sim                uintptr
 		area               image.Rectangle
 		at                 spot
-		found              bool
+		found              bool // it has a place to look
+		proven             bool // and has read a title there, so it isn't an old place that's no longer right
+		lastTitle          time.Time
+		nextSweep          time.Time
+		sweep              int
+		nextNote           time.Time
+		problem            string // why the last search couldn't see the game
 		steady             settle
 		looks              int
 		lookSum            float64
@@ -254,7 +260,7 @@ func (a *app) watch() {
 				area = wholeScreen()
 			}
 			if sim != was || area.Size() != wasArea.Size() {
-				found = false
+				found, proven, problem, nextFind = false, false, "", now
 				var old spot
 				if b, err := os.ReadFile(file); sim != 0 && err == nil && json.Unmarshal(b, &old) == nil && old.W == area.Dx() && old.H == area.Dy() && old.Place.Scale >= .6 && old.Place.Scale < 5 {
 					at, found = old, true
@@ -265,7 +271,7 @@ func (a *app) watch() {
 			}
 		}
 		if again {
-			found, nextFind = false, now
+			found, proven, nextFind = false, false, now
 			a.set(func(s *state) { s.note = "Open any black box, and it'll be found." })
 		}
 
@@ -292,7 +298,7 @@ func (a *app) watch() {
 			case !testFrom.IsZero():
 				testFrom = time.Time{}
 				a.set(func(s *state) { s.testing, s.note = "", "Test stopped." })
-			case fps == 0 || !found:
+			case fps == 0 || !proven:
 				a.set(func(s *state) {
 					s.note = "To test the frame rate, be on track in iRacing with the black box found first."
 				})
@@ -331,41 +337,32 @@ func (a *app) watch() {
 			continue
 		}
 
-		if !found {
-			steady = settle{}
-			a.set(func(s *state) { s.found, s.name, s.unsure, s.fps, s.problem, s.strip = false, "", false, fps, "", nil })
-			if now.Before(nextFind) {
-				continue
-			}
+		// An old place is only a hint, so until a title has been read there it keeps searching the whole window too.
+		if !proven && !now.Before(nextFind) {
 			nextFind = now.Add(2 * time.Second)
-			img := cam.take(area)
-			if img == nil {
-				a.set(func(s *state) { s.problem = "Windows wouldn't give a picture of the screen." })
-				continue
-			}
-			if sim != 0 && black(img) {
+			from := time.Now()
+			p, q, ok, wrong := a.look(&cam, area, sim != 0, area)
+			if problem = wrong; ok {
+				at, found, proven, lastTitle = spot{p, area.Dx(), area.Dy()}, true, true, now
+				a.keep(file, at, sim != 0)
 				a.set(func(s *state) {
-					s.problem = "iRacing's picture comes out black. Set it to run in a borderless window, not full screen."
+					s.note = fmt.Sprintf("Found the title of %s, at %d%% of the usual size.", q.name, int(p.Scale*100+.5))
 				})
-				continue
 			}
-			var own rect // or it would find the title in its own picture
-			windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
-			blank(img, own.image().Sub(area.Min))
-			p, r, ok := find(img)
-			if !ok {
-				continue
-			}
-			at, found = spot{p, area.Dx(), area.Dy()}, true
-			if sim != 0 {
-				if b, err := json.Marshal(at); err == nil {
-					os.MkdirAll(a.home, 0o755)
-					os.WriteFile(file, b, 0o644)
+			if sim != 0 && (ok || now.After(nextNote)) { // so the log shows what happened when it can't find the box
+				nextNote = now.Add(10 * time.Second)
+				what := fmt.Sprintf("searched %v, found %v at %d,%d size %.3f %s", area, ok, p.X, p.Y, p.Scale, wrong)
+				if err := a.log.add(now, what, q, float64(time.Since(from).Microseconds())/1000, nil); err != nil {
+					noteErr(err)
 				}
 			}
+		}
+		if !found {
+			steady = settle{}
 			a.set(func(s *state) {
-				s.note = fmt.Sprintf("Found the title of %s, at %d%% of the usual size.", r.name, int(p.Scale*100+.5))
+				s.found, s.name, s.unsure, s.fps, s.problem, s.strip = false, "", false, fps, problem, nil
 			})
+			continue
 		}
 
 		strip := at.Place.strip().Add(area.Min)
@@ -414,7 +411,36 @@ func (a *app) watch() {
 			looks, lookSum = 50, lookSum/2
 		}
 		if !r.unsure && r.name != "" && r.scale != at.Place.Scale {
-			at.Place.Scale = r.scale // a long title gives the size more exactly
+			if r.score >= .9 {
+				at.Place.Scale = r.scale // a long title gives the size more exactly
+			}
+		}
+		if r.name != "" && !r.unsure {
+			if lastTitle = now; !proven {
+				proven = true
+				a.keep(file, at, sim != 0)
+			}
+		} else if proven && now.Sub(lastTitle) > 3*time.Second && now.After(nextSweep) {
+			// Most likely no box is open. It may also have been moved, so search the window a piece at a time, which is
+			// too little work at once to notice.
+			nextSweep = now.Add(500 * time.Millisecond)
+			const wide, step = 900, 500
+			x := area.Min.X + sweep*step
+			if sweep++; x+wide >= area.Max.X {
+				sweep = 0
+			}
+			if p, q, ok, _ := a.look(&cam, image.Rect(x, area.Min.Y, x+wide, area.Max.Y).Intersect(area), sim != 0, area); ok {
+				at, lastTitle, steady = spot{p, area.Dx(), area.Dy()}, now, settle{}
+				a.keep(file, at, sim != 0)
+				a.set(func(s *state) { s.note = "The black box moved. Found it again." })
+				if sim != 0 {
+					what := fmt.Sprintf("moved to %d,%d size %.3f", p.X, p.Y, p.Scale)
+					if err := a.log.add(now, what, q, 0, nil); err != nil {
+						noteErr(err)
+					}
+				}
+				continue
+			}
 		}
 
 		changed := false
@@ -440,12 +466,44 @@ func (a *app) watch() {
 			}
 		}
 		a.set(func(s *state) {
-			s.found, s.problem, s.name, s.unsure = true, "", steady.now, r.unsure
+			s.found, s.problem, s.name, s.unsure = proven, "", steady.now, r.unsure
+			if !proven {
+				s.problem = problem
+			}
 			s.guess, s.score, s.second, s.other, s.strip, s.look, s.fps = r.name, r.score, r.second, r.secondScore, img, average, fps
 			if changed {
 				s.changes++
 			}
 		})
+	}
+}
+
+// look searches part of iRacing's window for a title. The place it gives is counted from the window's corner.
+func (a *app) look(cam *camera, part image.Rectangle, game bool, area image.Rectangle) (p place, r reading, ok bool, problem string) {
+	img := cam.wide(part)
+	if img == nil {
+		return p, r, false, "Windows wouldn't give a picture of the screen."
+	}
+	if game && part == area && black(img) {
+		return p, r, false, "iRacing's picture comes out black. Set it to run in a borderless window, not full screen."
+	}
+	var own rect // or it would find the title in its own picture
+	windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
+	blank(img, own.image().Sub(part.Min))
+	p, r, ok = find(img)
+	p.X += part.Min.X - area.Min.X
+	p.Y += part.Min.Y - area.Min.Y
+	return p, r, ok, ""
+}
+
+// keep remembers the place for next time.
+func (a *app) keep(file string, at spot, game bool) {
+	if !game {
+		return
+	}
+	if b, err := json.Marshal(at); err == nil {
+		os.MkdirAll(a.home, 0o755)
+		os.WriteFile(file, b, 0o644)
 	}
 }
 
@@ -578,7 +636,7 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.2 (test)"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.3"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
