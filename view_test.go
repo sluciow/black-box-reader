@@ -20,11 +20,12 @@ func TestView(t *testing.T) {
 	strip := crop(paint(300, 60, 20, 20, 6, 1, 0, .2, scenes["track"], r), p.strip())
 	fuel := crop(paint(300, 60, 20, 20, 3, 1, 0, .2, scenes["track"], r), p.strip())
 	for name, s := range map[string]state{
-		"looking": {},
-		"readme":  {found: true, name: "Fuel", score: .99, second: "Tires", other: .53, strip: fuel, look: .6, fps: 144, changes: 12},
-		"open":    {found: true, name: titles[6].name, score: .98, second: "In-Car Adjustments", other: .8, strip: strip, look: .6, fps: 144, changes: 12, note: "With reading: 143.8 frames a second. Without: 144.1. If iRacing's frame rate is capped, both show the cap, so uncap it for a fair test."},
-		"unsure":  {found: true, name: "Fuel", unsure: true, guess: "Fuel", score: .7, second: "Tires", other: .68, strip: strip, testing: "Testing the frame rate: 25 seconds left. Reading is on."},
-		"covered": {found: true, problem: "Something is covering the black box, or iRacing is minimized."},
+		"ready":   {},
+		"readme":  {looked: true, r: reading{name: "Fuel", score: .99, second: "Tires", secondScore: .53}, strip: fuel, took: 9 * time.Millisecond, push: "Last button push, 2:43:05 PM: Opened Fuel."},
+		"open":    {looked: true, r: reading{name: titles[6].name, score: .98, second: "In-Car Adjustments", secondScore: .8}, strip: strip, took: 120 * time.Millisecond, note: "Made one file for each black box. Their folder is open. On the Stream Deck, add an Open action and choose the file."},
+		"none":    {looked: true},
+		"keys":    {keys: true, binds: binds{"Tires": "SimHub: Tires", "Weather": "Ctrl+Shift+NumMinus"}, setting: "Fuel", note: "Press the key for Fuel, with Ctrl, Shift or Alt if you like. Esc leaves it as it was."},
+		"covered": {looked: true, problem: "Another window is in front of iRacing. The black box can only be found where iRacing shows, so click iRacing first."},
 	} {
 		c := ui.Canvas{Scale: 2}
 		c.Resize(viewW*2, viewH*2)
@@ -38,8 +39,19 @@ func TestView(t *testing.T) {
 			f.Close()
 		}
 	}
+	page := buttons(state{keys: true})
+	for i, b := range page {
+		if b.x < 0 || b.x+b.w > viewW || b.y+b.h > viewH {
+			t.Errorf("%+v is off the window", b)
+		}
+		for _, o := range page[:i] {
+			if b.x < o.x+o.w && o.x < b.x+b.w && b.y < o.y+o.h && o.y < b.y+b.h {
+				t.Errorf("%q and %q overlap", b.label, o.label)
+			}
+		}
+	}
 	for _, b := range buttons(state{}) {
-		if b.id != btnFind && b.id != btnTest && b.id != btnSave || b.x+b.w > viewW || b.y+b.h > viewH {
+		if b.id != btnLook && b.id != btnSave && b.id != btnDeck && b.id != btnKeys || b.x+b.w > viewW || b.y+b.h > viewH {
 			t.Errorf("%+v", b)
 		}
 	}

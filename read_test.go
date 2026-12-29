@@ -211,18 +211,6 @@ func TestRealPictures(t *testing.T) {
 	}
 }
 
-func TestSettle(t *testing.T) {
-	var s settle
-	for i, step := range []struct {
-		name    string
-		changed bool
-	}{{"Fuel", false}, {"Fuel", true}, {"", false}, {"Fuel", false}, {"Fuel", false}, {"Tires", false}, {"Tires", true}} {
-		if got := s.see(step.name); got != step.changed {
-			t.Errorf("step %d: %v", i, got)
-		}
-	}
-}
-
 func BenchmarkRead(b *testing.B) {
 	p := place{20, 20, 1}
 	img := crop(paint(300, 60, 20, 20, 3, 1, 0, .2, scenes["grass"], rand.New(rand.NewSource(1))), p.strip())

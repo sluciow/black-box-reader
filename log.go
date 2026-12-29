@@ -19,7 +19,6 @@ const maxPictures = 3000 // about 15 MB
 type diary struct {
 	dir      string
 	pictures int
-	last     time.Time // of the last picture
 }
 
 // add writes one line. With a picture it can be checked later.
@@ -42,7 +41,6 @@ func (d *diary) add(now time.Time, what string, r reading, look float64, strip *
 			return err
 		}
 		d.pictures++
-		d.last = now
 	}
 	file := filepath.Join(d.dir, "log.csv")
 	_, gone := os.Stat(file)

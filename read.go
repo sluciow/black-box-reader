@@ -405,14 +405,3 @@ func clumps(p *plane) []image.Rectangle {
 	})
 	return out
 }
-
-// settle waits for the same answer twice in a row, so one odd picture doesn't show.
-type settle struct{ now, next string }
-
-func (s *settle) see(name string) (changed bool) {
-	changed = name == s.next && name != s.now
-	if s.next = name; changed {
-		s.now = name
-	}
-	return
-}

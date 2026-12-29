@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -13,17 +14,17 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/sluciow/black-box-reader/irsdk"
 	"github.com/sluciow/black-box-reader/ui"
 )
 
-// It only looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. It doesn't press keys or
-// send anything anywhere.
+// It looks at the screen, the way a screenshot does. The only key it ever
+// presses is a box's own. It sends nothing anywhere, except a role to SimHub on the same PC.
 
 var (
-	user32  = syscall.NewLazyDLL("user32.dll")
-	gdi32   = syscall.NewLazyDLL("gdi32.dll")
-	shell32 = syscall.NewLazyDLL("shell32.dll")
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 
 	registerClass   = user32.NewProc("RegisterClassExW")
 	createWindow    = user32.NewProc("CreateWindowExW")
@@ -31,6 +32,8 @@ var (
 	postQuit        = user32.NewProc("PostQuitMessage")
 	getMessage      = user32.NewProc("GetMessageW")
 	dispatchMessage = user32.NewProc("DispatchMessageW")
+	findWindow      = user32.NewProc("FindWindowW")
+	postMessage     = user32.NewProc("PostMessageW")
 	invalidate      = user32.NewProc("InvalidateRect")
 	adjustRect      = user32.NewProc("AdjustWindowRectEx")
 	loadCursor      = user32.NewProc("LoadCursorW")
@@ -47,8 +50,16 @@ var (
 	isVisible       = user32.NewProc("IsWindowVisible")
 	isMinimized     = user32.NewProc("IsIconic")
 	windowAt        = user32.NewProc("WindowFromPoint")
+	inFront         = user32.NewProc("GetForegroundWindow")
+	sendInput       = user32.NewProc("SendInput")
+	keyMeans        = user32.NewProc("MapVirtualKeyW")
+	keyState        = user32.NewProc("GetKeyState")
+	createMenu      = user32.NewProc("CreatePopupMenu")
+	appendMenu      = user32.NewProc("AppendMenuW")
+	trackMenu       = user32.NewProc("TrackPopupMenu")
+	destroyMenu     = user32.NewProc("DestroyMenu")
+	createMutex     = kernel32.NewProc("CreateMutexW")
 	ancestor        = user32.NewProc("GetAncestor")
-	systemMetrics   = user32.NewProc("GetSystemMetrics")
 	realPixels      = user32.NewProc("SetProcessDpiAwarenessContext")
 	getDeviceCaps   = gdi32.NewProc("GetDeviceCaps")
 	setPixels       = gdi32.NewProc("SetDIBitsToDevice")
@@ -150,7 +161,7 @@ var (
 	})
 )
 
-// simWindow is iRacing's own window, or 0. Only the reading goroutine calls it.
+// simWindow is iRacing's own window, or 0.
 func simWindow() uintptr {
 	simFound = 0
 	enumWindows.Call(enumerate, 0)
@@ -165,12 +176,6 @@ func inside(h uintptr) image.Rectangle {
 	return r.image().Add(image.Pt(int(at[0]), int(at[1])))
 }
 
-func wholeScreen() image.Rectangle {
-	get := func(n uintptr) int { v, _, _ := systemMetrics.Call(n); return int(int32(v)) }
-	x, y := get(76), get(77)
-	return image.Rect(x, y, x+get(78), y+get(79))
-}
-
 // inTheWay says if some other window covers the title.
 func inTheWay(sim uintptr, p image.Point) bool {
 	if m, _, _ := isMinimized.Call(sim); m != 0 {
@@ -179,6 +184,21 @@ func inTheWay(sim uintptr, p image.Point) bool {
 	h, _, _ := windowAt.Call(uintptr(uint32(int32(p.X))) | uintptr(uint32(int32(p.Y)))<<32)
 	root, _, _ := ancestor.Call(h, 2)
 	return root != sim
+}
+
+// hidden is how much of iRacing's window is behind other windows, from 0 to 1. This program's own window doesn't count.
+func (a *app) hidden(sim uintptr, area image.Rectangle) float64 {
+	const across, down = 24, 12
+	n := 0
+	for y := range down {
+		for x := range across {
+			p := image.Pt(area.Min.X+(2*x+1)*area.Dx()/(2*across), area.Min.Y+(2*y+1)*area.Dy()/(2*down))
+			if inTheWay(sim, p) && inTheWay(a.hwnd, p) {
+				n++
+			}
+		}
+	}
+	return float64(n) / (across * down)
 }
 
 type spot struct {
@@ -193,10 +213,11 @@ type app struct {
 	log    diary
 	home   string
 
-	mu        sync.Mutex
-	s         state
-	lookFor   bool // "Find it again" was pressed
-	startTest bool // "Test frame rate" was pressed
+	last   lastLook
+	button bool // it's one of the buttons, not the window
+
+	mu sync.Mutex
+	s  state
 }
 
 var me *app
@@ -208,302 +229,253 @@ func (a *app) set(f func(s *state)) {
 	invalidate.Call(a.hwnd, 0, 0)
 }
 
-const (
-	often     = 100 * time.Millisecond
-	testPart  = 5 * time.Second
-	testParts = 12
-	settling  = 2 * time.Second // iRacing's frame rate is an average, so the start of each part still has the last one in it
-)
-
-// watch reads the screen until the program closes.
-func (a *app) watch() {
-	runtime.LockOSThread()
-	var (
-		cam                camera
-		sim                uintptr
-		area               image.Rectangle
-		at                 spot
-		found              bool // it has a place to look
-		proven             bool // and has read a title there, so it isn't an old place that's no longer right
-		lastTitle          time.Time
-		nextSweep          time.Time
-		sweep              int
-		nextNote           time.Time
-		problem            string // why the last search couldn't see the game
-		steady             settle
-		looks              int
-		lookSum            float64
-		nextSim, nextFind  time.Time
-		lastUnsure         time.Time
-		game               *irsdk.Map
-		testFrom           time.Time
-		sum                [2]float64
-		count              [2]int
-		file               = filepath.Join(a.home, "place.json")
-		noteErr            = func(err error) { a.set(func(s *state) { s.note = "Couldn't write the log: " + err.Error() }) }
-		lastTick, tickSeen = -1, time.Time{}
-	)
-	for now := range time.Tick(often) {
-		a.mu.Lock()
-		again, press := a.lookFor, a.startTest
-		a.lookFor, a.startTest = false, false
-		a.mu.Unlock()
-
-		if now.After(nextSim) {
-			nextSim = now.Add(time.Second)
-			was, wasArea := sim, area
-			if sim = simWindow(); sim != 0 {
-				if m, _, _ := isMinimized.Call(sim); m == 0 {
-					area = inside(sim)
-				}
-			} else {
-				area = wholeScreen()
-			}
-			if sim != was || area.Size() != wasArea.Size() {
-				found, proven, problem, nextFind = false, false, "", now
-				var old spot
-				if b, err := os.ReadFile(file); sim != 0 && err == nil && json.Unmarshal(b, &old) == nil && old.W == area.Dx() && old.H == area.Dy() && old.Place.Scale >= .6 && old.Place.Scale < 5 {
-					at, found = old, true
-				}
-			}
-			if game == nil {
-				game, _ = irsdk.Open()
-			}
-		}
-		if again {
-			found, proven, nextFind = false, false, now
-			a.set(func(s *state) { s.note = "Open any black box, and it'll be found." })
-		}
-
-		fps := 0.0
-		if game != nil {
-			if f, err := irsdk.Read(game.Mem); err == nil {
-				if f.Tick != lastTick {
-					lastTick, tickSeen = f.Tick, now
-				}
-				if n, ok := f.Num("FrameRate", 0); ok && now.Sub(tickSeen) < 3*time.Second {
-					fps = n
-				}
-			}
-			if now.Sub(tickSeen) > 5*time.Second && now.After(nextSim.Add(-often)) { // closed, or between sessions
-				game.Close()
-				game = nil
-			}
-		}
-
-		// The frame rate test turns reading on and off, five seconds at a time.
-		reading := true
-		if press {
-			switch {
-			case !testFrom.IsZero():
-				testFrom = time.Time{}
-				a.set(func(s *state) { s.testing, s.note = "", "Test stopped." })
-			case fps == 0 || !proven:
-				a.set(func(s *state) {
-					s.note = "To test the frame rate, be on track in iRacing with the black box found first."
-				})
-			default:
-				testFrom, sum, count = now, [2]float64{}, [2]int{}
-			}
-		}
-		if !testFrom.IsZero() {
-			part := int(now.Sub(testFrom) / testPart)
-			on := part % 2
-			if part >= testParts || fps == 0 {
-				testFrom = time.Time{}
-				note := "The test stopped, because iRacing stopped sending its frame rate."
-				if part >= testParts && count[0] > 0 && count[1] > 0 {
-					off, with := sum[0]/float64(count[0]), sum[1]/float64(count[1])
-					note = fmt.Sprintf("With reading: %.1f frames a second. Without: %.1f. If iRacing's frame rate is capped, both show the cap, so uncap it for a fair test.", with, off)
-					if err := a.log.add(now, note, reading0, 0, nil); err != nil {
-						noteErr(err)
-					}
-				}
-				a.set(func(s *state) { s.testing, s.note = "", note })
-			} else {
-				reading = on == 1
-				if now.Sub(testFrom)%testPart > settling {
-					sum[on] += fps
-					count[on]++
-				}
-				left := int((testParts*testPart - now.Sub(testFrom)).Seconds()) + 1
-				a.set(func(s *state) {
-					s.fps = fps
-					s.testing = fmt.Sprintf("Testing the frame rate: %d seconds left. Reading is %s.", left, [2]string{"off", "on"}[on])
-				})
-			}
-		}
-		if !reading {
-			continue
-		}
-
-		// An old place is only a hint, so until a title has been read there it keeps searching the whole window too.
-		if !proven && !now.Before(nextFind) {
-			nextFind = now.Add(2 * time.Second)
-			from := time.Now()
-			p, q, ok, wrong := a.look(&cam, area, sim != 0, area)
-			if problem = wrong; ok {
-				at, found, proven, lastTitle = spot{p, area.Dx(), area.Dy()}, true, true, now
-				a.keep(file, at, sim != 0)
-				a.set(func(s *state) {
-					s.note = fmt.Sprintf("Found the title of %s, at %d%% of the usual size.", q.name, int(p.Scale*100+.5))
-				})
-			}
-			if sim != 0 && (ok || now.After(nextNote)) { // so the log shows what happened when it can't find the box
-				nextNote = now.Add(10 * time.Second)
-				what := fmt.Sprintf("searched %v, found %v at %d,%d size %.3f %s", area, ok, p.X, p.Y, p.Scale, wrong)
-				if err := a.log.add(now, what, q, float64(time.Since(from).Microseconds())/1000, nil); err != nil {
-					noteErr(err)
-				}
-			}
-		}
-		if !found {
-			steady = settle{}
-			a.set(func(s *state) {
-				s.found, s.name, s.unsure, s.fps, s.problem, s.strip = false, "", false, fps, problem, nil
-			})
-			continue
-		}
-
-		strip := at.Place.strip().Add(area.Min)
-		middle := image.Pt(strip.Min.X+strip.Dx()/2, strip.Min.Y+strip.Dy()/2)
-		if sim != 0 && inTheWay(sim, middle) {
-			steady = settle{}
-			if !testFrom.IsZero() { // it isn't reading, so there'd be nothing to compare
-				testFrom = time.Time{}
-				a.set(func(s *state) { s.testing, s.note = "", "The test stopped, because the black box got covered." })
-			}
-			a.set(func(s *state) {
-				s.found, s.fps, s.problem = true, fps, "Something is covering the black box, or iRacing is minimized."
-			})
-			continue
-		}
-		start := time.Now()
-		img := cam.take(strip)
-		if img == nil {
-			a.set(func(s *state) { s.problem = "Windows wouldn't give a picture of the screen." })
-			continue
-		}
-		r := read(yellow(img), at.Place.Scale)
-		if r.name == "" || r.unsure || r.score < .9 {
-			// Boxes aren't all the same height, so the title may have moved up or down. The picture starts at the column's
-			// top left corner.
-			if tall := at.Place.column().Add(area.Min).Intersect(area); !tall.Empty() {
-				if wide := cam.wide(tall); wide != nil {
-					var own rect
-					windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
-					blank(wide, own.image().Sub(tall.Min))
-					if p, q, ok := follow(wide, at.Place.Scale); ok && q.score > r.score {
-						at.Place.Y = p.Y + tall.Min.Y - area.Min.Y
-						r = q
-						if moved := cam.take(at.Place.strip().Add(area.Min)); moved != nil {
-							img = moved
-						}
-					}
-				}
-			}
-		}
-		took := float64(time.Since(start).Microseconds()) / 1000
-		looks++
-		lookSum += took
-		average := lookSum / float64(looks)
-		if looks == 100 { // so it follows what it's like now
-			looks, lookSum = 50, lookSum/2
-		}
-		if !r.unsure && r.name != "" && r.scale != at.Place.Scale {
-			if r.score >= .9 {
-				at.Place.Scale = r.scale // a long title gives the size more exactly
-			}
-		}
-		if r.name != "" && !r.unsure {
-			if lastTitle = now; !proven {
-				proven = true
-				a.keep(file, at, sim != 0)
-			}
-		} else if proven && now.Sub(lastTitle) > 3*time.Second && now.After(nextSweep) {
-			// Most likely no box is open. It may also have been moved, so search the window a piece at a time, which is
-			// too little work at once to notice.
-			nextSweep = now.Add(500 * time.Millisecond)
-			const wide, step = 900, 500
-			x := area.Min.X + sweep*step
-			if sweep++; x+wide >= area.Max.X {
-				sweep = 0
-			}
-			if p, q, ok, _ := a.look(&cam, image.Rect(x, area.Min.Y, x+wide, area.Max.Y).Intersect(area), sim != 0, area); ok {
-				at, lastTitle, steady = spot{p, area.Dx(), area.Dy()}, now, settle{}
-				a.keep(file, at, sim != 0)
-				a.set(func(s *state) { s.note = "The black box moved. Found it again." })
-				if sim != 0 {
-					what := fmt.Sprintf("moved to %d,%d size %.3f", p.X, p.Y, p.Scale)
-					if err := a.log.add(now, what, q, 0, nil); err != nil {
-						noteErr(err)
-					}
-				}
-				continue
-			}
-		}
-
-		changed := false
-		if !r.unsure {
-			changed = steady.see(r.name)
-		}
-		// Pictures are only kept while iRacing itself is on the screen there.
-		if sim != 0 {
-			what := ""
-			switch {
-			case changed:
-				what = "change"
-			case r.unsure && now.Sub(lastUnsure) > 2*time.Second:
-				what, lastUnsure = "not sure", now
-			case now.Sub(a.log.last) > 30*time.Second:
-				what = "check"
-			}
-			if what != "" {
-				a.log.last = now
-				if err := a.log.add(now, what, r, took, img); err != nil {
-					noteErr(err)
-				}
-			}
-		}
-		a.set(func(s *state) {
-			s.found, s.problem, s.name, s.unsure = proven, "", steady.now, r.unsure
-			if !proven {
-				s.problem = problem
-			}
-			s.guess, s.score, s.second, s.other, s.strip, s.look, s.fps = r.name, r.score, r.second, r.secondScore, img, average, fps
-			if changed {
-				s.changes++
-			}
-		})
+// glance reads the title at a place, or above or below it, and moves the place along if the title has moved.
+func (a *app) glance(cam *camera, at *place, area image.Rectangle) (*image.RGBA, reading) {
+	img := cam.take(at.strip().Add(area.Min))
+	if img == nil {
+		return nil, reading{}
 	}
+	r := read(yellow(img), at.Scale)
+	if r.name != "" && !r.unsure && r.score >= .9 {
+		return img, r
+	}
+	// Boxes aren't all the same height, so the title may have moved up or down.
+	tall := at.column().Add(area.Min).Intersect(area)
+	if tall.Empty() {
+		return img, r
+	}
+	wide := cam.wide(tall)
+	if wide == nil {
+		return img, r
+	}
+	var own rect
+	windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
+	blank(wide, own.image().Sub(tall.Min))
+	if p, q, ok := follow(wide, at.Scale); ok && q.score > r.score {
+		at.Y = p.Y + tall.Min.Y - area.Min.Y
+		r = q
+		if moved := cam.take(at.strip().Add(area.Min)); moved != nil {
+			img = moved
+		}
+	}
+	return img, r
 }
 
-// look searches part of iRacing's window for a title. The place it gives is counted from the window's corner.
-func (a *app) look(cam *camera, part image.Rectangle, game bool, area image.Rectangle) (p place, r reading, ok bool, problem string) {
-	img := cam.wide(part)
-	if img == nil {
-		return p, r, false, "Windows wouldn't give a picture of the screen."
+// remembered is the place from last time, if iRacing's window is still the same size.
+func (a *app) remembered(area image.Rectangle) (old spot, ok bool) {
+	b, err := os.ReadFile(filepath.Join(a.home, "place.json"))
+	ok = err == nil && json.Unmarshal(b, &old) == nil && old.W == area.Dx() && old.H == area.Dy() && old.Place.Scale >= .6 && old.Place.Scale < 5
+	return
+}
+
+// once reads the open box a single time. It gives "None" when no box is open, and an error when it can't tell.
+func (a *app) once() (string, error) {
+	err := a.see()
+	return orNone(a.last.r.name), err
+}
+
+// see is one look at the screen. What it read is in a.last.
+func (a *app) see() error {
+	start := time.Now()
+	r, img, err := a.lookOnce()
+	a.last = lastLook{r: r, img: img, took: time.Since(start)}
+	if err != nil {
+		a.last.problem = strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + "."
+		if strings.HasPrefix(err.Error(), "iRacing") {
+			a.last.problem = err.Error() + "."
+		}
 	}
-	if game && part == area && black(img) {
-		return p, r, false, "iRacing's picture comes out black. Set it to run in a borderless window, not full screen."
+	return err
+}
+
+func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
+	start := time.Now()
+	sim := simWindow()
+	if sim == 0 {
+		return r, nil, errors.New("iRacing isn't running")
+	}
+	if m, _, _ := isMinimized.Call(sim); m != 0 {
+		return r, nil, errors.New("iRacing is minimized")
+	}
+	var cam camera
+	area := inside(sim)
+	at, ok := a.remembered(area)
+	own := image.Rectangle{}
+	if a.hwnd != 0 {
+		var w rect
+		windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&w)))
+		own = w.image()
+	}
+	// Whether a title could be there without showing. Saying that no box is open would then be a guess, and a wrong guess
+	// makes a button close the box it should open.
+	covered := ""
+	if !ok && a.button && own.Overlaps(area) {
+		covered = "it doesn't know where your black box is yet. Open one, press Look now, then try again"
+	}
+	const over = "a window is over the place where the black box shows. Move it, then try again"
+	seen := false // the box's usual place was in view, so an overlay elsewhere on the screen doesn't matter
+	if ok {
+		s := at.Place.strip().Add(area.Min)
+		if own.Overlaps(at.Place.column().Add(area.Min)) {
+			covered = over
+		}
+		if ok = !inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)); ok {
+			img, r = a.glance(&cam, &at.Place, area)
+			if seen = img != nil; r.unsure {
+				a.log.add(time.Now(), "not sure", r, 0, img)
+				return r, img, fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
+			}
+			ok = seen && r.name != ""
+		} else {
+			covered = over
+		}
+	}
+	if !ok { // nothing there, so look everywhere before saying that no box is open
+		p, q, found, problem := a.look(&cam, sim, area)
+		if r = (reading{}); found {
+			r = q
+			a.keep(spot{p, area.Dx(), area.Dy()})
+			img = cam.take(p.strip().Add(area.Min))
+		} else if problem != "" && !seen {
+			return r, nil, errors.New(problem)
+		} else if covered != "" {
+			return r, nil, errors.New(covered)
+		}
+	}
+	return r, img, a.logged(a.log.add(time.Now(), "looked", r, float64(time.Since(start).Microseconds())/1000, img))
+}
+
+// logged lets a look go on when the log can't be written, and says so in the window.
+func (a *app) logged(err error) error {
+	if err != nil {
+		a.set(func(s *state) { s.note = "Couldn't write in the folder it's in: " + err.Error() })
+	}
+	return nil
+}
+
+// obey does what a button or a script asked for.
+func (a *app) obey(args []string) (string, error) {
+	o, err := parse(args)
+	if err != nil {
+		return "", err
+	}
+	if o.read {
+		return a.once()
+	}
+	// One at a time, so a quick second push can't press the key again before the box shows.
+	const alreadyThere = 183
+	if h, _, e := createMutex.Call(0, 0, uintptr(unsafe.Pointer(utf("BlackBoxReaderOpen")))); h == 0 || e == syscall.Errno(alreadyThere) {
+		return "", errors.New("Pressed nothing: the last push is still being dealt with")
+	}
+	if o.key == "" {
+		o.key = loadBinds(a.home).of(o.open)
+	}
+	a.button = true
+	// The app's own window, if it's open, so a title it shows doesn't pass for the game's.
+	a.hwnd, _, _ = findWindow.Call(uintptr(unsafe.Pointer(utf(className))), 0)
+	say, err := openBox(a, o.open, o.key)
+	did := say
+	if err != nil {
+		did = err.Error()
+	}
+	if newPush(time.Now(), did, a.last).save(a.home) == nil && a.hwnd != 0 {
+		postMessage.Call(a.hwnd, pushed, 0, 0)
+	}
+	if err == nil {
+		a.log.add(time.Now(), say, reading0, 0, nil)
+	}
+	return say, err
+}
+
+func (a *app) rest() { time.Sleep(60 * time.Millisecond) }
+
+// press presses a key in iRacing, the way a keyboard does. It won't if some other program would get it.
+// A SimHub role goes to SimHub instead.
+func (a *app) press(key string) error {
+	if role, is := roleIn(key); is {
+		return newSimHub().tap(role) // it only reaches the virtual controller, so it doesn't matter what's in front
+	}
+	c, err := parseKey(key)
+	if err != nil {
+		return err
+	}
+	front, _, _ := inFront.Call()
+	if front == 0 || front != simWindow() {
+		return errors.New("iRacing isn't the window you're in, so click it first")
+	}
+	type input struct {
+		kind  uint32
+		_     uint32
+		vk    uint16
+		scan  uint16
+		flags uint32
+		time  uint32
+		_     uint32
+		extra uintptr
+		_     [8]byte
+	}
+	send := func(vk int, up bool) error {
+		scan, _, _ := keyMeans.Call(uintptr(vk), 0)
+		in := input{kind: 1, scan: uint16(scan), flags: 8} // by its place on the keyboard, which games look at
+		if extended(vk) {
+			in.flags |= 1
+		}
+		if up {
+			in.flags |= 2
+		}
+		if n, _, err := sendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in)); n != 1 {
+			return fmt.Errorf("Windows wouldn't press the key: %w", err)
+		}
+		return nil
+	}
+	keys := append(append([]int(nil), c.hold...), c.key)
+	var failed error
+	down := 0
+	for _, k := range keys {
+		if failed = send(k, false); failed != nil {
+			break
+		}
+		down++
+	}
+	time.Sleep(50 * time.Millisecond) // long enough for the game to notice
+	for i := down - 1; i >= 0; i-- {
+		if err := send(keys[i], true); failed == nil {
+			failed = err
+		}
+	}
+	return failed
+}
+
+// look searches iRacing's whole window for a title. The place it gives is counted from the window's corner.
+func (a *app) look(cam *camera, sim uintptr, area image.Rectangle) (p place, r reading, ok bool, problem string) {
+	img := cam.wide(area)
+	if img == nil {
+		return p, r, false, "Windows wouldn't give a picture of the screen"
+	}
+	if black(img) {
+		return p, r, false, "iRacing's picture comes out black. Set it to run in a borderless window, not full screen"
 	}
 	var own rect // or it would find the title in its own picture
 	windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
-	blank(img, own.image().Sub(part.Min))
+	blank(img, own.image().Sub(area.Min))
 	p, r, ok = find(img)
-	p.X += part.Min.X - area.Min.X
-	p.Y += part.Min.Y - area.Min.Y
-	return p, r, ok, ""
+	if ok {
+		s := p.strip().Add(area.Min)
+		if !inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)) {
+			return p, r, true, ""
+		}
+		r = reading{} // it's in another window, such as a picture of a black box
+	}
+	if a.hidden(sim, area) > .04 {
+		problem = "Another window is in front of iRacing. The black box can only be found where iRacing shows, so click iRacing first"
+	}
+	return p, r, false, problem
 }
 
 // keep remembers the place for next time.
-func (a *app) keep(file string, at spot, game bool) {
-	if !game {
-		return
-	}
+func (a *app) keep(at spot) {
 	if b, err := json.Marshal(at); err == nil {
-		os.MkdirAll(a.home, 0o755)
-		os.WriteFile(file, b, 0o644)
+		os.WriteFile(filepath.Join(a.home, "place.json"), b, 0o644)
 	}
 }
 
@@ -525,16 +497,43 @@ func blank(img *image.RGBA, r image.Rectangle) {
 	}
 }
 
-func (a *app) press(id int) {
+func (a *app) click(id int) {
+	if id >= btnRole {
+		a.pickRole(titles[id-btnRole].name, 62+float64(id-btnRole)*30+26)
+		return
+	}
+	if id >= btnKey {
+		box := titles[id-btnKey].name
+		a.set(func(s *state) {
+			s.setting, s.note = box, "Press the key for "+box+", with Ctrl, Shift or Alt if you like. Esc leaves it as it was."
+		})
+		return
+	}
 	switch id {
-	case btnFind:
-		a.mu.Lock()
-		a.lookFor = true
-		a.mu.Unlock()
-	case btnTest:
-		a.mu.Lock()
-		a.startTest = true
-		a.mu.Unlock()
+	case btnKeys:
+		b := loadBinds(a.home)
+		a.set(func(s *state) { s.keys, s.binds, s.setting, s.note = true, b, "", "" })
+	case btnDone:
+		a.set(func(s *state) { s.keys, s.setting, s.note = false, "", "" })
+	case btnUsual:
+		a.bind("", "")
+	case btnLook:
+		a.set(func(s *state) { s.note = "" })
+		a.see()
+		l := a.last
+		a.set(func(s *state) {
+			s.looked, s.problem, s.r, s.strip, s.took, s.push = true, l.problem, l.r, l.img, l.took, ""
+		})
+	case btnDeck:
+		dir, err := a.makeButtons()
+		if err != nil {
+			a.set(func(s *state) { s.note = "Couldn't make the buttons: " + err.Error() })
+			return
+		}
+		a.set(func(s *state) {
+			s.note = "Made one file for each black box. Their folder is open. On the Stream Deck, add an Open action and choose the file."
+		})
+		shellExecute.Call(a.hwnd, 0, uintptr(unsafe.Pointer(utf(dir))), 0, 0, 1)
 	case btnSave:
 		to := filepath.Join(a.home, "black-box-log.zip")
 		if err := a.log.pack(to); err != nil {
@@ -548,6 +547,102 @@ func (a *app) press(id int) {
 		a.set(func(s *state) { s.note = "Saved black-box-log.zip. Its folder is open." })
 		shellExecute.Call(a.hwnd, 0, uintptr(unsafe.Pointer(utf(a.home))), 0, 0, 1)
 	}
+}
+
+// pickRole shows SimHub's roles in a menu under the box's button.
+func (a *app) pickRole(box string, y float64) {
+	a.set(func(s *state) { s.setting, s.note = "", "" })
+	roles, err := newSimHub().roles()
+	if err != nil {
+		a.set(func(s *state) { s.note = err.Error() + "." })
+		return
+	}
+	menu, _, _ := createMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer destroyMenu.Call(menu)
+	for i, r := range roles {
+		appendMenu.Call(menu, 0, uintptr(i+1), uintptr(unsafe.Pointer(utf(strings.ReplaceAll(r, "&", "&&")))))
+	}
+	at := [2]int32{int32(424 * a.canvas.Scale), int32(y * a.canvas.Scale)}
+	toScreen.Call(a.hwnd, uintptr(unsafe.Pointer(&at)))
+	const returnIt, rightEdge = 0x100, 0x8
+	n, _, _ := trackMenu.Call(menu, returnIt|rightEdge, uintptr(at[0]), uintptr(at[1]), 0, a.hwnd, 0)
+	if n > 0 && int(n) <= len(roles) {
+		a.bind(box, rolePrefix+roles[n-1])
+	}
+}
+
+// bind sets a box's key. With no box, they all go back to iRacing's usual keys.
+func (a *app) bind(box, key string) {
+	all := loadBinds(a.home)
+	note := "They're all back to iRacing's usual keys."
+	if box == "" {
+		all = binds{}
+	} else {
+		all[box] = key
+		note = "Saved. " + box + " is on " + key + ". Use the same key in iRacing."
+		if role, is := roleIn(key); is {
+			note = "Saved. " + box + " uses the role " + role + ". That role's button has to open " + box + " in iRacing."
+		}
+		if other := all.sharedWith(box); other != "" {
+			note = "Saved, but " + other + " is on " + key + " too. Change one of them."
+		}
+	}
+	if err := all.save(a.home); err != nil {
+		note = "Couldn't save it: " + err.Error()
+	}
+	a.set(func(s *state) { s.binds, s.setting, s.note = all, "", note })
+}
+
+// typed takes a key for the box that's waiting for one, and says if it did.
+func (a *app) typed(vk int) bool {
+	a.mu.Lock()
+	box := a.s.setting
+	a.mu.Unlock()
+	if box == "" {
+		return false
+	}
+	switch vk {
+	case 0x10, 0x11, 0x12, 0x5B, 0x5C: // only held so far
+		return true
+	case 0x1B:
+		a.set(func(s *state) { s.setting, s.note = "", "" })
+		return true
+	}
+	name := keyName(vk, func(vk int) bool {
+		n, _, _ := keyState.Call(uintptr(vk))
+		return n&0x8000 != 0
+	})
+	if name == "" {
+		a.set(func(s *state) { s.note = "It can't use that key. Press another, or Esc." })
+		return true
+	}
+	a.bind(box, name)
+	return true
+}
+
+// makeButtons copies the program once for each box. A copy opens the box it's named after.
+func (a *app) makeButtons() (string, error) {
+	me, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(me)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(a.home, deckFolder)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	for _, t := range titles {
+		if err := os.WriteFile(filepath.Join(dir, "Open "+t.name+".exe"), b, 0o755); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 func (a *app) paint() {
@@ -575,6 +670,22 @@ func (a *app) paint() {
 	setPixels.Call(dc, 0, 0, uintptr(r.r), uintptr(r.b), 0, 0, 0, uintptr(r.b), uintptr(unsafe.Pointer(&a.bgr[0])), uintptr(unsafe.Pointer(&head)), 0)
 }
 
+const (
+	className = "BlackBoxReader"
+	pushed    = 0x8000 // a button's message to the window, that it has left a push to show
+)
+
+// showPush shows the latest push of a button.
+func (a *app) showPush() {
+	if p, ok := loadPush(a.home); ok {
+		a.set(func(s *state) {
+			if p.show(s); !s.keys {
+				s.note = ""
+			}
+		})
+	}
+}
+
 func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
 	case 0x0002: // closed
@@ -586,6 +697,13 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case 0x0014: // the background, which paint covers
 		return 1
+	case 0x0100, 0x0104: // a key, and one with Alt or F10
+		if me.typed(int(wp)) {
+			return 0
+		}
+	case pushed:
+		me.showPush()
+		return 0
 	case 0x0201: // a click
 		x, y := float64(int16(lp))/me.canvas.Scale, float64(int16(lp>>16))/me.canvas.Scale
 		me.mu.Lock()
@@ -593,7 +711,7 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		me.mu.Unlock()
 		for _, b := range buttons(s) {
 			if x >= b.x && x < b.x+b.w && y >= b.y && y < b.y+b.h {
-				me.press(b.id)
+				me.click(b.id)
 			}
 		}
 		return 0
@@ -607,14 +725,29 @@ func main() {
 	if realPixels.Find() == nil {
 		realPixels.Call(^uintptr(3)) // each screen's real pixels, or a scaled screen would come out blurred
 	}
-	base, err := os.UserHomeDir()
+	exe, err := os.Executable()
 	if err != nil {
-		base = os.TempDir()
+		exe = os.Args[0]
 	}
-	home := filepath.Join(base, "BlackBoxReader")
+	home := homeOf(exe)
+	bringOver(home)
 	me = &app{home: home, log: diary{dir: filepath.Join(home, "log")}}
 	if old, err := filepath.Glob(filepath.Join(me.log.dir, "*.png")); err == nil {
 		me.log.pictures = len(old)
+	}
+	args := os.Args[1:]
+	if len(args) == 0 {
+		args = fromName(os.Args[0])
+	}
+	if len(args) > 0 {
+		say, err := me.obey(args)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			me.log.add(time.Now(), strings.Join(args, " ")+": "+err.Error(), reading0, 0, nil)
+			os.Exit(1)
+		}
+		fmt.Println(say)
+		return
 	}
 	dc, _, _ := getDC.Call(0)
 	dpi, _, _ := getDeviceCaps.Call(dc, 88)
@@ -630,19 +763,19 @@ func main() {
 		menu                        uintptr
 		name                        *uint16
 		small                       uintptr
-	}{proc: syscall.NewCallback(wndProc), cursor: arrow, name: utf("BlackBoxReader")}
+	}{proc: syscall.NewCallback(wndProc), cursor: arrow, name: utf(className)}
 	class.size = uint32(unsafe.Sizeof(class))
 	registerClass.Call(uintptr(unsafe.Pointer(&class)))
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.3"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.8"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
 	}
 	me.hwnd = h
-	go me.watch()
+	me.showPush()
 	var m [8]uint64 // a MSG is 48 bytes
 	for {
 		if r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0); int32(r) <= 0 {
