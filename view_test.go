@@ -21,7 +21,7 @@ func TestView(t *testing.T) {
 	fuel := crop(paint(300, 60, 20, 20, 3, 1, 0, .2, scenes["track"], r), p.strip())
 	for name, s := range map[string]state{
 		"ready":   {},
-		"readme":  {looked: true, r: reading{name: "Fuel", score: .99, second: "Tires", secondScore: .53}, strip: fuel, took: 9 * time.Millisecond},
+		"readme":  {looked: true, r: reading{name: "Fuel", score: .99, second: "Tires", secondScore: .53}, strip: fuel, took: 9 * time.Millisecond, push: "Last button push, 2:43:05 PM: Opened Fuel."},
 		"open":    {looked: true, r: reading{name: titles[6].name, score: .98, second: "In-Car Adjustments", secondScore: .8}, strip: strip, took: 120 * time.Millisecond, note: "Made one file for each black box. Their folder is open. On the Stream Deck, add an Open action and choose the file."},
 		"none":    {looked: true},
 		"keys":    {keys: true, binds: binds{"Tires": "SimHub: Tires", "Weather": "Ctrl+Shift+NumMinus"}, setting: "Fuel", note: "Press the key for Fuel, with Ctrl, Shift or Alt if you like. Esc leaves it as it was."},

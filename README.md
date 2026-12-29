@@ -18,7 +18,10 @@ issue and attach the log.
 2. Set iRacing to run in a borderless window. In full screen its picture may come out black.
 3. Get in the car and run `BlackBoxReader.exe`. Windows may warn you, because the program isn't signed.
 4. Open a black box, keep the program's window off it, and press **Look now**. It should name the box.
-5. Set up your buttons, as below. After that the window can stay closed.
+5. Set up your buttons, as below.
+
+The window doesn't need to be open for your buttons to work. If it is, or when you open it later, it shows what the last
+push read and did.
 
 **Save log to send** makes `black-box-log.zip`, to attach to an issue.
 

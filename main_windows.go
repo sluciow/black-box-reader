@@ -32,6 +32,8 @@ var (
 	postQuit        = user32.NewProc("PostQuitMessage")
 	getMessage      = user32.NewProc("GetMessageW")
 	dispatchMessage = user32.NewProc("DispatchMessageW")
+	findWindow      = user32.NewProc("FindWindowW")
+	postMessage     = user32.NewProc("PostMessageW")
 	invalidate      = user32.NewProc("InvalidateRect")
 	adjustRect      = user32.NewProc("AdjustWindowRectEx")
 	loadCursor      = user32.NewProc("LoadCursorW")
@@ -211,6 +213,9 @@ type app struct {
 	log    diary
 	home   string
 
+	last   lastLook
+	button bool // it's one of the buttons, not the window
+
 	mu sync.Mutex
 	s  state
 }
@@ -265,15 +270,25 @@ func (a *app) remembered(area image.Rectangle) (old spot, ok bool) {
 
 // once reads the open box a single time. It gives "None" when no box is open, and an error when it can't tell.
 func (a *app) once() (string, error) {
-	r, _, err := a.see()
-	if err != nil {
-		return "", err
-	}
-	return orNone(r.name), nil
+	err := a.see()
+	return orNone(a.last.r.name), err
 }
 
-// see is one look at the screen, with the picture of what it read.
-func (a *app) see() (r reading, img *image.RGBA, err error) {
+// see is one look at the screen. What it read is in a.last.
+func (a *app) see() error {
+	start := time.Now()
+	r, img, err := a.lookOnce()
+	a.last = lastLook{r: r, img: img, took: time.Since(start)}
+	if err != nil {
+		a.last.problem = strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + "."
+		if strings.HasPrefix(err.Error(), "iRacing") {
+			a.last.problem = err.Error() + "."
+		}
+	}
+	return err
+}
+
+func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
 	start := time.Now()
 	sim := simWindow()
 	if sim == 0 {
@@ -285,9 +300,25 @@ func (a *app) see() (r reading, img *image.RGBA, err error) {
 	var cam camera
 	area := inside(sim)
 	at, ok := a.remembered(area)
+	own := image.Rectangle{}
+	if a.hwnd != 0 {
+		var w rect
+		windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&w)))
+		own = w.image()
+	}
+	// Whether a title could be there without showing. Saying that no box is open would then be a guess, and a wrong guess
+	// makes a button close the box it should open.
+	covered := ""
+	if !ok && a.button && own.Overlaps(area) {
+		covered = "it doesn't know where your black box is yet. Open one, press Look now, then try again"
+	}
+	const over = "a window is over the place where the black box shows. Move it, then try again"
 	seen := false // the box's usual place was in view, so an overlay elsewhere on the screen doesn't matter
 	if ok {
 		s := at.Place.strip().Add(area.Min)
+		if own.Overlaps(at.Place.column().Add(area.Min)) {
+			covered = over
+		}
 		if ok = !inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)); ok {
 			img, r = a.glance(&cam, &at.Place, area)
 			if seen = img != nil; r.unsure {
@@ -295,6 +326,8 @@ func (a *app) see() (r reading, img *image.RGBA, err error) {
 				return r, img, fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
 			}
 			ok = seen && r.name != ""
+		} else {
+			covered = over
 		}
 	}
 	if !ok { // nothing there, so look everywhere before saying that no box is open
@@ -305,6 +338,8 @@ func (a *app) see() (r reading, img *image.RGBA, err error) {
 			img = cam.take(p.strip().Add(area.Min))
 		} else if problem != "" && !seen {
 			return r, nil, errors.New(problem)
+		} else if covered != "" {
+			return r, nil, errors.New(covered)
 		}
 	}
 	return r, img, a.logged(a.log.add(time.Now(), "looked", r, float64(time.Since(start).Microseconds())/1000, img))
@@ -335,7 +370,17 @@ func (a *app) obey(args []string) (string, error) {
 	if o.key == "" {
 		o.key = loadBinds(a.home).of(o.open)
 	}
+	a.button = true
+	// The app's own window, if it's open, so a title it shows doesn't pass for the game's.
+	a.hwnd, _, _ = findWindow.Call(uintptr(unsafe.Pointer(utf(className))), 0)
 	say, err := openBox(a, o.open, o.key)
+	did := say
+	if err != nil {
+		did = err.Error()
+	}
+	if newPush(time.Now(), did, a.last).save(a.home) == nil && a.hwnd != 0 {
+		postMessage.Call(a.hwnd, pushed, 0, 0)
+	}
 	if err == nil {
 		a.log.add(time.Now(), say, reading0, 0, nil)
 	}
@@ -474,13 +519,10 @@ func (a *app) click(id int) {
 		a.bind("", "")
 	case btnLook:
 		a.set(func(s *state) { s.note = "" })
-		start := time.Now()
-		r, img, err := a.see()
+		a.see()
+		l := a.last
 		a.set(func(s *state) {
-			s.looked, s.problem, s.r, s.strip, s.took = true, "", r, img, time.Since(start)
-			if err != nil {
-				s.problem = strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + "."
-			}
+			s.looked, s.problem, s.r, s.strip, s.took, s.push = true, l.problem, l.r, l.img, l.took, ""
 		})
 	case btnDeck:
 		dir, err := a.makeButtons()
@@ -628,6 +670,22 @@ func (a *app) paint() {
 	setPixels.Call(dc, 0, 0, uintptr(r.r), uintptr(r.b), 0, 0, 0, uintptr(r.b), uintptr(unsafe.Pointer(&a.bgr[0])), uintptr(unsafe.Pointer(&head)), 0)
 }
 
+const (
+	className = "BlackBoxReader"
+	pushed    = 0x8000 // a button's message to the window, that it has left a push to show
+)
+
+// showPush shows the latest push of a button.
+func (a *app) showPush() {
+	if p, ok := loadPush(a.home); ok {
+		a.set(func(s *state) {
+			if p.show(s); !s.keys {
+				s.note = ""
+			}
+		})
+	}
+}
+
 func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
 	case 0x0002: // closed
@@ -643,6 +701,9 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if me.typed(int(wp)) {
 			return 0
 		}
+	case pushed:
+		me.showPush()
+		return 0
 	case 0x0201: // a click
 		x, y := float64(int16(lp))/me.canvas.Scale, float64(int16(lp>>16))/me.canvas.Scale
 		me.mu.Lock()
@@ -702,18 +763,19 @@ func main() {
 		menu                        uintptr
 		name                        *uint16
 		small                       uintptr
-	}{proc: syscall.NewCallback(wndProc), cursor: arrow, name: utf("BlackBoxReader")}
+	}{proc: syscall.NewCallback(wndProc), cursor: arrow, name: utf(className)}
 	class.size = uint32(unsafe.Sizeof(class))
 	registerClass.Call(uintptr(unsafe.Pointer(&class)))
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.7"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.8"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
 	}
 	me.hwnd = h
+	me.showPush()
 	var m [8]uint64 // a MSG is 48 bytes
 	for {
 		if r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0); int32(r) <= 0 {

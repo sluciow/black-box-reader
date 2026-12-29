@@ -16,7 +16,8 @@ type state struct {
 	strip   *image.RGBA // what it read
 	took    time.Duration
 	problem string // why it couldn't tell
-	note    string // what the last button did
+	note    string // what the last button in the window did
+	push    string // what the last Stream Deck button did
 
 	keys    bool // the Keys page is open
 	binds   binds
@@ -118,10 +119,14 @@ func view(c *ui.Canvas, s state) {
 		draw.BiLinear.Scale(c.Img, image.Rect(p(24), p(222-h*by/2), p(24+w*by), p(222+h*by/2)), s.strip, s.strip.Rect, draw.Src, nil)
 	}
 
+	note := s.note
+	if note == "" {
+		note = s.push
+	}
 	if s.looked {
 		c.Write(ui.Text, 13, th.Ink2, 16, 260, 18, fmt.Sprintf("That look took %d ms.", s.took.Milliseconds()))
 	}
-	for i, l := range c.Wrap(ui.Text, 13, viewW-32, s.note) {
+	for i, l := range c.Wrap(ui.Text, 13, viewW-32, note) {
 		if i < 3 {
 			c.Write(ui.Text, 13, th.Link, 16, 290+float64(i)*18, 18, l)
 		}
