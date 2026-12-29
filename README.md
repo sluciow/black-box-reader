@@ -35,17 +35,19 @@ needed: if Fuel is open it does nothing, and otherwise it presses Fuel's key onc
 1. Press **Make Stream Deck buttons**. It makes a `Stream Deck` folder with one file for each box, such as `Open Fuel.exe`.
 2. On the Stream Deck, add an **Open** action and choose the file. Anything else that can open a file works too.
 
-- **iRacing has to be the window you're in**, with the black box in view.
+- **The place where the black box shows has to be in view**, with nothing over it.
+- **With a keyboard key, iRacing also has to be the window you're in**, or some other program would get the key. If it isn't,
+  nothing is pressed. A SimHub role doesn't need that, because it goes to a virtual controller.
 - **When it can't tell which box is open, it presses nothing.** The reason goes in the log.
 - **It starts with iRacing's usual keys**, F1 to F11. If yours are different, press **Keys**, click a box and press its
   key, with Ctrl, Shift or Alt if you like. The buttons you've already made use the new key right away.
 - **SimHub's Control Mapper:** if a box is on a role in iRacing, press **SimHub** next to it on the Keys page and pick the
-  role. SimHub has to be running, then and when you use the button. This hasn't been tried with the real SimHub yet.
+  role. SimHub has to be running, then and when you use the button.
 - **If you move the folder**, choose the files again on the Stream Deck. Leave them in their `Stream Deck` folder, because
   they use the keys saved next to it.
 
-From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for another key), and `BlackBoxReader.exe -read` prints the open box.
-Neither needs the window to be running.
+From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for another key), and
+`BlackBoxReader.exe -read` prints the open box. Neither needs the window to be running.
 
 ## How it works
 
@@ -68,8 +70,9 @@ Neither needs the window to be running.
 - **Triple screens?** It looks over iRacing's whole window, however wide, so the box can be on any of them.
 - **VR?** No. The black box has to be on a normal screen.
 - **Does it cost frame rate?** Nothing runs until you push a button.
-- **Does it touch the game?** It only looks at the screen. The only key it presses is the box's own, when you use a button that opens one. If you pick a SimHub role, it asks
-  SimHub on your PC to press it. It doesn't connect to the internet.
+- **Does it touch the game?** It only looks at the screen. The only key it presses is the box's own, when you
+  use a button that opens one. If you pick a SimHub role, it asks SimHub on your PC to press it. It doesn't connect to the
+  internet.
 - **It says another window is in front?** It can only see what you can see, so iRacing has to be showing where the box is.
 - **What does it save?** Your keys, where the box was, and a log with small pictures of the title strip, all in the folder
   the program is in. Look through the pictures before you send them to anyone.
