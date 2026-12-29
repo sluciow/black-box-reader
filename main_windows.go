@@ -18,13 +18,14 @@ import (
 	"github.com/sluciow/black-box-reader/ui"
 )
 
-// It only looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. It doesn't press keys or
-// send anything anywhere.
+// It looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. The only key it ever presses is
+// the one for -open. It sends nothing anywhere.
 
 var (
-	user32  = syscall.NewLazyDLL("user32.dll")
-	gdi32   = syscall.NewLazyDLL("gdi32.dll")
-	shell32 = syscall.NewLazyDLL("shell32.dll")
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 
 	registerClass   = user32.NewProc("RegisterClassExW")
 	createWindow    = user32.NewProc("CreateWindowExW")
@@ -48,6 +49,10 @@ var (
 	isVisible       = user32.NewProc("IsWindowVisible")
 	isMinimized     = user32.NewProc("IsIconic")
 	windowAt        = user32.NewProc("WindowFromPoint")
+	inFront         = user32.NewProc("GetForegroundWindow")
+	sendInput       = user32.NewProc("SendInput")
+	keyMeans        = user32.NewProc("MapVirtualKeyW")
+	createMutex     = kernel32.NewProc("CreateMutexW")
 	ancestor        = user32.NewProc("GetAncestor")
 	systemMetrics   = user32.NewProc("GetSystemMetrics")
 	realPixels      = user32.NewProc("SetProcessDpiAwarenessContext")
@@ -528,11 +533,16 @@ func (a *app) once() (string, error) {
 	area, file := inside(sim), filepath.Join(a.home, "place.json")
 	r, img := reading{}, (*image.RGBA)(nil)
 	at, ok := remembered(file, area)
+	seen := false // the box's usual place was in view, so an overlay elsewhere on the screen doesn't matter
 	if ok {
 		s := at.Place.strip().Add(area.Min)
 		if ok = !inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)); ok {
 			img, r = a.glance(&cam, &at.Place, area)
-			ok = img != nil && r.name != "" && !r.unsure
+			if seen = img != nil; r.unsure {
+				a.log.add(time.Now(), "not sure", r, 0, img)
+				return "", fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
+			}
+			ok = seen && r.name != ""
 		}
 	}
 	if !ok { // nothing there, so look everywhere before saying that no box is open
@@ -541,7 +551,7 @@ func (a *app) once() (string, error) {
 			r, at = q, spot{p, area.Dx(), area.Dy()}
 			a.keep(file, at, true)
 			img = cam.take(p.strip().Add(area.Min))
-		} else if problem != "" {
+		} else if problem != "" && !seen {
 			return "", errors.New(problem)
 		}
 	}
@@ -550,6 +560,75 @@ func (a *app) once() (string, error) {
 		return "None", nil
 	}
 	return r.name, nil
+}
+
+// obey does what a button or a script asked for.
+func (a *app) obey(args []string) (string, error) {
+	o, err := parse(args)
+	if err != nil {
+		return "", err
+	}
+	if o.read {
+		return a.once()
+	}
+	// One at a time, so a quick second push can't press the key again before the box shows.
+	const alreadyThere = 183
+	if h, _, e := createMutex.Call(0, 0, uintptr(unsafe.Pointer(utf("BlackBoxReaderOpen")))); h == 0 || e == syscall.Errno(alreadyThere) {
+		return "", errors.New("Pressed nothing: the last push is still being dealt with")
+	}
+	say, err := openBox(a, o.open, o.key)
+	if err == nil {
+		a.log.add(time.Now(), say, reading0, 0, nil)
+	}
+	return say, err
+}
+
+func (a *app) rest() { time.Sleep(60 * time.Millisecond) }
+
+// press presses a key in iRacing, the way a keyboard does. It won't if some other program would get it.
+func (a *app) press(c chord) error {
+	front, _, _ := inFront.Call()
+	if front == 0 || front != simWindow() {
+		return errors.New("iRacing isn't the window you're in, so click it first")
+	}
+	type input struct {
+		kind  uint32
+		_     uint32
+		vk    uint16
+		scan  uint16
+		flags uint32
+		time  uint32
+		_     uint32
+		extra uintptr
+		_     [8]byte
+	}
+	send := func(vk int, up bool) error {
+		scan, _, _ := keyMeans.Call(uintptr(vk), 0)
+		in := input{kind: 1, scan: uint16(scan), flags: 8} // by its place on the keyboard, which games look at
+		if up {
+			in.flags |= 2
+		}
+		if n, _, err := sendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in)); n != 1 {
+			return fmt.Errorf("Windows wouldn't press the key: %w", err)
+		}
+		return nil
+	}
+	keys := append(append([]int(nil), c.hold...), c.key)
+	var failed error
+	down := 0
+	for _, k := range keys {
+		if failed = send(k, false); failed != nil {
+			break
+		}
+		down++
+	}
+	time.Sleep(50 * time.Millisecond) // long enough for the game to notice
+	for i := down - 1; i >= 0; i-- {
+		if err := send(keys[i], true); failed == nil {
+			failed = err
+		}
+	}
+	return failed
 }
 
 // look searches part of iRacing's window for a title. The place it gives is counted from the window's corner.
@@ -612,7 +691,7 @@ func blank(img *image.RGBA, r image.Rectangle) {
 	}
 }
 
-func (a *app) press(id int) {
+func (a *app) click(id int) {
 	switch id {
 	case btnFind:
 		a.mu.Lock()
@@ -622,6 +701,16 @@ func (a *app) press(id int) {
 		a.mu.Lock()
 		a.startTest = true
 		a.mu.Unlock()
+	case btnDeck:
+		dir, err := a.makeButtons()
+		if err != nil {
+			a.set(func(s *state) { s.note = "Couldn't make the buttons: " + err.Error() })
+			return
+		}
+		a.set(func(s *state) {
+			s.note = "Made one file for each black box. Their folder is open. On the Stream Deck, add an Open action and choose the file."
+		})
+		shellExecute.Call(a.hwnd, 0, uintptr(unsafe.Pointer(utf(dir))), 0, 0, 1)
 	case btnSave:
 		to := filepath.Join(a.home, "black-box-log.zip")
 		if err := a.log.pack(to); err != nil {
@@ -635,6 +724,28 @@ func (a *app) press(id int) {
 		a.set(func(s *state) { s.note = "Saved black-box-log.zip. Its folder is open." })
 		shellExecute.Call(a.hwnd, 0, uintptr(unsafe.Pointer(utf(a.home))), 0, 0, 1)
 	}
+}
+
+// makeButtons copies the program once for each box. A copy opens the box it's named after.
+func (a *app) makeButtons() (string, error) {
+	me, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(me)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(a.home, "Stream Deck")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	for _, t := range titles {
+		if err := os.WriteFile(filepath.Join(dir, "Open "+t.name+".exe"), b, 0o755); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 func (a *app) paint() {
@@ -680,7 +791,7 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		me.mu.Unlock()
 		for _, b := range buttons(s) {
 			if x >= b.x && x < b.x+b.w && y >= b.y && y < b.y+b.h {
-				me.press(b.id)
+				me.click(b.id)
 			}
 		}
 		return 0
@@ -703,17 +814,18 @@ func main() {
 	if old, err := filepath.Glob(filepath.Join(me.log.dir, "*.png")); err == nil {
 		me.log.pictures = len(old)
 	}
-	if len(os.Args) > 1 {
-		if os.Args[1] != "-read" {
-			fmt.Fprintln(os.Stderr, "Run it with -read to read the open black box once, or with nothing to open its window.")
-			os.Exit(2)
-		}
-		name, err := me.once()
+	args := os.Args[1:]
+	if len(args) == 0 {
+		args = fromName(os.Args[0])
+	}
+	if len(args) > 0 {
+		say, err := me.obey(args)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			me.log.add(time.Now(), strings.Join(args, " ")+": "+err.Error(), reading0, 0, nil)
 			os.Exit(1)
 		}
-		fmt.Println(name)
+		fmt.Println(say)
 		return
 	}
 	dc, _, _ := getDC.Call(0)

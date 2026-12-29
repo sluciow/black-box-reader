@@ -28,10 +28,11 @@ type state struct {
 }
 
 const (
-	viewW, viewH = 440, 420
+	viewW, viewH = 440, 464
 	btnFind      = iota
 	btnTest
 	btnSave
+	btnDeck
 )
 
 type button struct {
@@ -49,6 +50,7 @@ func buttons(s state) []button {
 		{btnFind, 16, 372, 116, 34, "Find it again"},
 		{btnTest, 142, 372, 134, 34, test},
 		{btnSave, 286, 372, 138, 34, "Save log to send"},
+		{btnDeck, 16, 414, 408, 34, "Make Stream Deck buttons"},
 	}
 }
 

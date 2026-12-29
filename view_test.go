@@ -39,7 +39,7 @@ func TestView(t *testing.T) {
 		}
 	}
 	for _, b := range buttons(state{}) {
-		if b.id != btnFind && b.id != btnTest && b.id != btnSave || b.x+b.w > viewW || b.y+b.h > viewH {
+		if b.id != btnFind && b.id != btnTest && b.id != btnSave && b.id != btnDeck || b.x+b.w > viewW || b.y+b.h > viewH {
 			t.Errorf("%+v", b)
 		}
 	}

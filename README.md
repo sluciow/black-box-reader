@@ -22,10 +22,29 @@ issue and attach the log.
 
 The buttons:
 
-- **Find it again:** press this if you move the black box sideways or change the interface size.
+- **Find it again:** it searches by itself if you move the box, but this makes it start over right away.
 - **Test frame rate:** takes a minute, on track, and compares your frame rate with reading on and off. Uncap your frame
   rate first, or both show the cap.
+- **Make Stream Deck buttons:** see below.
 - **Save log to send:** makes `black-box-log.zip`, to attach to an issue.
+
+## A button that opens a box and never closes it
+
+In iRacing, a black box's key also closes that box if it's already open. This program can press the key only when it's
+needed: if Fuel is open it does nothing, and otherwise it presses Fuel's key once.
+
+1. Open any black box in iRacing and let the program find it once.
+2. Press **Make Stream Deck buttons**. It makes a folder with one file for each box, such as `Open Fuel.exe`.
+3. On the Stream Deck, add an **Open** action and choose the file. Anything else that can open a file works too.
+
+- **iRacing has to be the window you're in**, with the black box in view.
+- **When it can't tell which box is open, it presses nothing.** The reason goes in the log.
+- **It uses iRacing's usual keys**, F1 to F11. If you've changed one, rename the file with the key, such as
+  `Open Fuel with Ctrl+F4.exe`. It can press F1 to F24, letters and numbers, with Ctrl, Shift or Alt.
+- **After updating the program**, press the button again to update the files.
+
+From a script, `BlackBoxReader.exe -open Fuel -key F4` does the same, and `BlackBoxReader.exe -read` prints the open box.
+Neither needs the window to be running.
 
 ## How it works
 
@@ -37,7 +56,7 @@ The buttons:
 3. **It remembers the spot.** From then on it copies only a small strip of the screen there, 10 times a second, and takes
    the title that matches best.
 4. **It follows a title that moves.** Boxes with more in them, like Weather, are taller, so their title sits higher. When
-   the title isn't where it was, the program looks up and down from there.
+   the title isn't where it was, the program looks up and down from there, and then over the rest of the window.
 5. **It waits for two looks in a row to agree** before it changes its answer, so a change shows in about a quarter of a
    second.
 
@@ -47,10 +66,11 @@ The buttons:
 
 - **Triple screens?** It looks over iRacing's whole window, however wide, so the box can be on any of them.
 - **VR?** No. The black box has to be on a normal screen.
-- **Does it cost frame rate?** The strip is tiny, but it hasn't been measured properly. **Test frame rate** tells you for
-  your PC.
-- **Does it touch the game?** No. It looks at the screen, and reads the frame rate iRacing shares with other programs. It
-  doesn't press keys, change iRacing or connect to the internet.
+- **Does it cost frame rate?** On the first PC it was tried on, it held the 90 frames a second it was capped at. **Test frame
+  rate** tells you for yours. A button that opens a box only looks when you press it.
+- **Does it touch the game?** It looks at the screen, and reads the frame rate iRacing shares with other programs. The
+  only key it presses is the box's own, when you use a button that opens one. It doesn't connect to the internet.
+- **It says another window is in front?** It can only see what you can see, so iRacing has to be showing where the box is.
 - **What does it save?** A log in `BlackBoxReader` in your user folder, with small pictures of the title strip. Look
   through them before you send them to anyone.
 - **What if iRacing changes how the titles look?** The pictures in `titles/` need making again. Each is a grayscale cut of
