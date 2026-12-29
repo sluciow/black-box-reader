@@ -24,7 +24,7 @@ func TestView(t *testing.T) {
 		"readme":  {found: true, name: "Fuel", score: .99, second: "Tires", other: .53, strip: fuel, look: .6, fps: 144, changes: 12},
 		"open":    {found: true, name: titles[6].name, score: .98, second: "In-Car Adjustments", other: .8, strip: strip, look: .6, fps: 144, changes: 12, note: "With reading: 143.8 frames a second. Without: 144.1. If iRacing's frame rate is capped, both show the cap, so uncap it for a fair test."},
 		"unsure":  {found: true, name: "Fuel", unsure: true, guess: "Fuel", score: .7, second: "Tires", other: .68, strip: strip, testing: "Testing the frame rate: 25 seconds left. Reading is on."},
-		"keys":    {keys: true, binds: binds{"Tires": "Ctrl+Shift+T", "Weather": "Ctrl+Shift+NumMinus"}, setting: "Fuel", note: "Press the key for Fuel, with Ctrl, Shift or Alt if you like. Esc leaves it as it was."},
+		"keys":    {keys: true, binds: binds{"Tires": "SimHub: Tires", "Weather": "Ctrl+Shift+NumMinus"}, setting: "Fuel", note: "Press the key for Fuel, with Ctrl, Shift or Alt if you like. Esc leaves it as it was."},
 		"covered": {found: true, problem: "Something is covering the black box, or iRacing is minimized."},
 	} {
 		c := ui.Canvas{Scale: 2}

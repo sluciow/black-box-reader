@@ -19,7 +19,7 @@ import (
 )
 
 // It looks at the screen, the way a screenshot does, and at the frame rate iRacing shares. The only key it ever
-// presses is a box's own. It sends nothing anywhere.
+// presses is a box's own. It sends nothing anywhere, except a role to SimHub on the same PC.
 
 var (
 	user32   = syscall.NewLazyDLL("user32.dll")
@@ -53,6 +53,10 @@ var (
 	sendInput       = user32.NewProc("SendInput")
 	keyMeans        = user32.NewProc("MapVirtualKeyW")
 	keyState        = user32.NewProc("GetKeyState")
+	createMenu      = user32.NewProc("CreatePopupMenu")
+	appendMenu      = user32.NewProc("AppendMenuW")
+	trackMenu       = user32.NewProc("TrackPopupMenu")
+	destroyMenu     = user32.NewProc("DestroyMenu")
 	createMutex     = kernel32.NewProc("CreateMutexW")
 	ancestor        = user32.NewProc("GetAncestor")
 	systemMetrics   = user32.NewProc("GetSystemMetrics")
@@ -590,7 +594,11 @@ func (a *app) obey(args []string) (string, error) {
 func (a *app) rest() { time.Sleep(60 * time.Millisecond) }
 
 // press presses a key in iRacing, the way a keyboard does. It won't if some other program would get it.
+// A SimHub role goes to SimHub instead.
 func (a *app) press(key string) error {
+	if role, is := roleIn(key); is {
+		return newSimHub().tap(role) // it only reaches the virtual controller, so it doesn't matter what's in front
+	}
 	c, err := parseKey(key)
 	if err != nil {
 		return err
@@ -703,6 +711,10 @@ func blank(img *image.RGBA, r image.Rectangle) {
 }
 
 func (a *app) click(id int) {
+	if id >= btnRole {
+		a.pickRole(titles[id-btnRole].name, 62+float64(id-btnRole)*30+26)
+		return
+	}
 	if id >= btnKey {
 		box := titles[id-btnKey].name
 		a.set(func(s *state) {
@@ -751,6 +763,31 @@ func (a *app) click(id int) {
 	}
 }
 
+// pickRole shows SimHub's roles in a menu under the box's button.
+func (a *app) pickRole(box string, y float64) {
+	a.set(func(s *state) { s.setting, s.note = "", "" })
+	roles, err := newSimHub().roles()
+	if err != nil {
+		a.set(func(s *state) { s.note = err.Error() + "." })
+		return
+	}
+	menu, _, _ := createMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer destroyMenu.Call(menu)
+	for i, r := range roles {
+		appendMenu.Call(menu, 0, uintptr(i+1), uintptr(unsafe.Pointer(utf(strings.ReplaceAll(r, "&", "&&")))))
+	}
+	at := [2]int32{int32(424 * a.canvas.Scale), int32(y * a.canvas.Scale)}
+	toScreen.Call(a.hwnd, uintptr(unsafe.Pointer(&at)))
+	const returnIt, rightEdge = 0x100, 0x8
+	n, _, _ := trackMenu.Call(menu, returnIt|rightEdge, uintptr(at[0]), uintptr(at[1]), 0, a.hwnd, 0)
+	if n > 0 && int(n) <= len(roles) {
+		a.bind(box, rolePrefix+roles[n-1])
+	}
+}
+
 // bind sets a box's key. With no box, they all go back to iRacing's usual keys.
 func (a *app) bind(box, key string) {
 	all := loadBinds(a.home)
@@ -760,6 +797,9 @@ func (a *app) bind(box, key string) {
 	} else {
 		all[box] = key
 		note = "Saved. " + box + " is on " + key + ". Use the same key in iRacing."
+		if role, is := roleIn(key); is {
+			note = "Saved. " + box + " uses the role " + role + ". That role's button has to open " + box + " in iRacing."
+		}
 		if other := all.sharedWith(box); other != "" {
 			note = "Saved, but " + other + " is on " + key + " too. Change one of them."
 		}
@@ -923,7 +963,7 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.5"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.6"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return

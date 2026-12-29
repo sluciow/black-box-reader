@@ -15,7 +15,7 @@ var usualKeys = map[string]string{
 	"Pit-Stop Adjustments": "F7", "In-Car Adjustments": "F8", "Quick Settings": "F9", "Radio": "F10", "Weather": "F11",
 }
 
-// binds is the key set in the app for each box, by the box's name.
+// binds is the key, or SimHub role, set in the app for each box, by the box's name.
 type binds map[string]string
 
 // of is the key set for the box, or iRacing's usual key.
@@ -49,7 +49,7 @@ func loadBinds(home string) binds {
 		if _, known := usualKeys[box]; !known {
 			continue
 		}
-		if _, err := parseKey(key); err != nil {
+		if usable(key) != nil {
 			continue
 		}
 		out[box] = key
@@ -115,6 +115,15 @@ func keyName(vk int, held func(vk int) bool) string {
 		}
 	}
 	return name
+}
+
+// usable says what's wrong with a key or a role, if anything.
+func usable(key string) error {
+	if _, is := roleIn(key); is {
+		return nil
+	}
+	_, err := parseKey(key)
+	return err
 }
 
 func parseKey(s string) (c chord, err error) {

@@ -43,8 +43,8 @@ func TestBinds(t *testing.T) {
 	if got := b.sharedWith("Fuel"); got != "Tires" {
 		t.Errorf("Fuel on F5 is shared with %q", got)
 	}
-	os.WriteFile(bindsFile(home), []byte(`{"Fuel":"Banana","Nonsense":"F1","Tires":"F13"}`), 0o644)
-	if b := loadBinds(home); len(b) != 1 || b.of("Tires") != "F13" || b.of("Fuel") != "F4" {
+	os.WriteFile(bindsFile(home), []byte(`{"Fuel":"Banana","Nonsense":"F1","Tires":"F13","Radio":"SimHub: Radio box","Weather":"SimHub: "}`), 0o644)
+	if b := loadBinds(home); len(b) != 2 || b.of("Radio") != "SimHub: Radio box" || b.of("Tires") != "F13" || b.of("Fuel") != "F4" {
 		t.Errorf("a damaged file gave %v", b)
 	}
 	os.WriteFile(bindsFile(home), []byte("{"), 0o644)

@@ -40,7 +40,8 @@ const (
 	btnKeys
 	btnDone
 	btnUsual
-	btnKey = 100 // and the box's number
+	btnKey  = 100 // and the box's number
+	btnRole = 200
 )
 
 type button struct {
@@ -57,7 +58,7 @@ func buttons(s state) []button {
 			if s.setting == t.name {
 				label = "Press a key…"
 			}
-			out = append(out, button{btnKey + i, 224, y, 200, 26, label})
+			out = append(out, button{btnKey + i, 178, y, 164, 26, label}, button{btnRole + i, 350, y, 74, 26, "SimHub"})
 		}
 		return out
 	}
@@ -80,7 +81,7 @@ func view(c *ui.Canvas, s state) {
 	defer func() {
 		for _, b := range buttons(s) {
 			col, ink := th.Sel, th.Ink
-			if s.keys && b.id >= btnKey && titles[b.id-btnKey].name == s.setting {
+			if s.keys && b.id >= btnKey && b.id < btnRole && titles[b.id-btnKey].name == s.setting {
 				col, ink = th.Orange, th.OnOrange
 			}
 			label := c.Fit(ui.Strong, 13, b.w-12, b.label)
@@ -156,7 +157,7 @@ func view(c *ui.Canvas, s state) {
 func viewKeys(c *ui.Canvas, s state) {
 	th := ui.Dark
 	c.Write(ui.Title, 22, th.Ink, 16, 6, 30, "Keys")
-	c.Write(ui.Text, 13, th.Ink2, 16, 36, 20, "Click a key to change it. Use the same key in iRacing.")
+	c.Write(ui.Text, 13, th.Ink2, 16, 36, 20, "Click a key to change it, or SimHub to pick a Control Mapper role.")
 	for i, t := range titles {
 		c.Write(ui.Text, 14, th.Ink, 16, 62+float64(i)*30, 26, t.name)
 	}

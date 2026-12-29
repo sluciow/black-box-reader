@@ -41,8 +41,8 @@ needed: if Fuel is open it does nothing, and otherwise it presses Fuel's key onc
 - **When it can't tell which box is open, it presses nothing.** The reason goes in the log.
 - **It starts with iRacing's usual keys**, F1 to F11. If yours are different, press **Keys**, click a box and press its
   key, with Ctrl, Shift or Alt if you like. The buttons you've already made use the new key right away.
-- **SimHub's Control Mapper:** set a key here that nothing else uses, and give that same key to the role in SimHub. This
-  hasn't been tried yet.
+- **SimHub's Control Mapper:** if a box is on a role in iRacing, press **SimHub** next to it on the Keys page and pick the
+  role. SimHub has to be running, then and when you use the button. This hasn't been tried with the real SimHub yet.
 - **After updating the program**, press the button again to update the files.
 
 From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for another key), and `BlackBoxReader.exe -read` prints the open box.
@@ -71,7 +71,8 @@ Neither needs the window to be running.
 - **Does it cost frame rate?** On the first PC it was tried on, it held the 90 frames a second it was capped at. **Test frame
   rate** tells you for yours. A button that opens a box only looks when you press it.
 - **Does it touch the game?** It looks at the screen, and reads the frame rate iRacing shares with other programs. The
-  only key it presses is the box's own, when you use a button that opens one. It doesn't connect to the internet.
+  only key it presses is the box's own, when you use a button that opens one. If you pick a SimHub role, it asks
+  SimHub on your PC to press it. It doesn't connect to the internet.
 - **It says another window is in front?** It can only see what you can see, so iRacing has to be showing where the box is.
 - **What does it save?** A log in `BlackBoxReader` in your user folder, with small pictures of the title strip. Look
   through them before you send them to anyone.

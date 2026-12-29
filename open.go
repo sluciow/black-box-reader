@@ -60,7 +60,7 @@ func parse(args []string) (o order, err error) {
 	}
 	if key != "" {
 		o.key = key
-		_, err = parseKey(key)
+		err = usable(key)
 	}
 	return o, err
 }
@@ -107,5 +107,5 @@ func openBox(o opener, want, key string) (string, error) {
 			return "Opened " + want + ".", nil
 		}
 	}
-	return "", fmt.Errorf("Pressed %s, but %s didn't open. Check its key on the Keys page and in iRacing", key, want)
+	return "", fmt.Errorf("Used %s, but %s didn't open. Check it on the Keys page and in iRacing", key, want)
 }
