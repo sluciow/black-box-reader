@@ -3,7 +3,8 @@
 A small Windows program that shows which iRacing black box is open. iRacing doesn't share that with other programs, so
 this reads it off the screen.
 
-**It's an early test.** It reads pictures of all 11 boxes correctly, but it hasn't been checked on track yet.
+**It's an early test.** Its first try in the game read most boxes, and showed that some change height. This version
+follows a title that moves, but that hasn't been checked in the game yet.
 
 ![The window, showing Fuel](docs/window.png)
 
@@ -16,14 +17,14 @@ Quick Settings, Radio and Weather.
 2. Get in the car and run `BlackBoxReader.exe`. Windows may warn you, because the program isn't signed.
 3. Keep its window off the black box, and open any box. It finds the title by itself and remembers where it is.
 
-- **Find it again:** press this if you move the black box or change its size.
+- **Find it again:** press this if you move the black box sideways or change the interface size.
 - **Test frame rate:** takes a minute, on track, and compares your frame rate with reading on and off. Uncap your frame
   rate first, or both show the cap.
 - **Save log to send:** makes `black-box-log.zip`, to attach to a bug report.
 
 ## What it does on your PC
 
-- It copies one small strip of the screen 10 times a second, and reads the frame rate iRacing shares with other
+- It copies one small strip of the screen 10 times a second, or a taller one when the title isn't there, and reads the frame rate iRacing shares with other
   programs. To find the title the first time, it looks at iRacing's whole window.
 - It doesn't press keys, change iRacing or connect to the internet.
 - It keeps a log in `BlackBoxReader` in your user folder, with small pictures of the title strip. Look through them
@@ -33,7 +34,8 @@ Quick Settings, Radio and Weather.
 
 Every title is the same yellow, in the same place. The program keeps only what's that yellow, compares it with the 11
 titles in `titles/`, and takes the closest. Two looks in a row have to agree, so a change shows in about a quarter of a
-second. `read.go` is the part to borrow for your own project.
+second. Boxes with more in them are taller, which moves the title, so if it isn't where it was, the program looks up and
+down from there. `read.go` is the part to borrow for your own project.
 
 If iRacing changes how the titles look, the pictures in `titles/` need making again. Each is a grayscale cut of the
 title, white where it's yellowest.

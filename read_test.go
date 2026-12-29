@@ -36,6 +36,12 @@ var scenes = map[string]scene{
 		v := float64((x/9+y/7)%2) * 255
 		return v, v * .85, 0
 	},
+	"curb": func(x, y int, r *rand.Rand) (float64, float64, float64) {
+		if y*4 < 110-x {
+			return 240, 180, 60
+		}
+		return 175, 165, 145
+	},
 	"noise": func(x, y int, r *rand.Rand) (float64, float64, float64) {
 		return r.Float64() * 255, r.Float64() * 255, r.Float64() * 255
 	},
@@ -232,4 +238,65 @@ func crop(img *image.RGBA, r image.Rectangle) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 	draw.Draw(out, out.Rect, img, r.Min, draw.Src)
 	return out
+}
+
+// Boxes with more in them are taller, so their titles are higher up.
+func TestMovedTitle(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewSource(4))
+	for _, scale := range []float64{1, 1.5} {
+		p := place{40, 500, scale}
+		col := p.column().Intersect(image.Rect(0, 0, 400, 1000))
+		for i, title := range titles {
+			for _, by := range []int{-300, -31, -3, 3, 45} {
+				img := crop(paint(400, 1000, p.X, p.Y+by, i, scale, 0, .2, scenes["track"], r), col)
+				q, got, ok := follow(img, scale)
+				if !ok || got.name != title.name || abs(q.Y+col.Min.Y-p.Y-by) > 1 {
+					t.Errorf("%s moved %d at %v: found %q %.2f at %+v", title.name, by, scale, got.name, got.score, q)
+				}
+			}
+		}
+		for name, back := range scenes {
+			if _, got, ok := follow(crop(paint(400, 1000, 0, 0, -1, 1, 0, .2, back, r), col), scale); ok {
+				t.Errorf("%s: found %s with no box open", name, got.name)
+			}
+		}
+	}
+}
+
+// BLACKBOX_STRIPS is a folder of pictures from the log that show scenery and no title.
+func TestSceneryStrips(t *testing.T) {
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("BLACKBOX_STRIPS"), "*.png"))
+	if os.Getenv("BLACKBOX_STRIPS") == "" {
+		t.Skip("no pictures")
+	}
+	for _, file := range files {
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := png.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewRGBA(src.Bounds())
+		draw.Draw(img, img.Rect, src, image.Point{}, draw.Src)
+		for scale := .4; scale < 1.1; scale += .02 {
+			if got := read(yellow(img), scale); got.name != "" && !got.unsure {
+				t.Errorf("%s at %.2f read as %s %.2f", filepath.Base(file), scale, got.name, got.score)
+			}
+		}
+		if _, got, ok := find(img); ok {
+			t.Errorf("%s: found %s", filepath.Base(file), got.name)
+		}
+	}
+}
+
+func BenchmarkFollow(b *testing.B) {
+	p := place{40, 500, 1}
+	img := crop(paint(400, 1000, 40, 460, 3, 1, 0, .2, scenes["grass"], rand.New(rand.NewSource(1))), p.column())
+	for b.Loop() {
+		follow(img, 1)
+	}
 }
