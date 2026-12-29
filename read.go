@@ -56,19 +56,22 @@ func loadTitle(file string) *plane {
 
 // plane is how title-yellow each point of a picture is, from 0 to 1.
 type plane struct {
-	w, h int
-	v    []float32
+	w, h  int
+	v     []float32
+	light []uint8 // how bright each point is, when it's from the screen
 }
 
-func newPlane(w, h int) *plane { return &plane{w, h, make([]float32, w*h)} }
+func newPlane(w, h int) *plane { return &plane{w: w, h: h, v: make([]float32, w*h)} }
 
 // yellow leaves out white, gray, blue and most of the scenery, so what shows through the box hardly matters.
 func yellow(img *image.RGBA) *plane {
 	p := newPlane(img.Rect.Dx(), img.Rect.Dy())
+	p.light = make([]uint8, len(p.v))
 	for y := range p.h {
 		row := img.Pix[y*img.Stride:]
 		for x := range p.w {
 			r, g, b := int(row[x*4]), int(row[x*4+1]), int(row[x*4+2])
+			p.light[y*p.w+x] = uint8(max(r, g, b))
 			if d := min(r, g) - b - 40; d > 0 {
 				p.v[y*p.w+x] = min(1, float32(d)/134)
 			}
@@ -127,6 +130,14 @@ type place struct {
 
 const slack = 4 // how far off, in the pictures' own points, a title may be from its place
 
+// column is the strip with room above and below it. A box with more in it is taller, which moves its title up or down.
+func (p place) column() image.Rectangle {
+	r, far := p.strip(), int(400*p.Scale)
+	r.Min.Y -= far
+	r.Max.Y += far
+	return r
+}
+
 // strip is the part of the screen that holds the longest title.
 func (p place) strip() image.Rectangle {
 	w, h := 0, 0
@@ -142,6 +153,30 @@ const (
 	unsure = 0.55 // and one this good might be
 	lead   = 0.05 // how far ahead of the next best one it has to be
 )
+
+// onPanel says if a title is on the black box's own dark background. Even over a white sky that stays dark, so this keeps
+// yellow things out on the track from passing for a title.
+func onPanel(s, t *plane, at image.Point, scale float64) bool {
+	d := int(math.Ceil(scale)) + 1 // just outside the title, clear of the letters' soft edges
+	dark, all := 0, 0
+	see := func(x, y int) {
+		if x < 0 || y < 0 || x >= s.w || y >= s.h {
+			return
+		}
+		if all++; s.light[y*s.w+x] < 140 {
+			dark++
+		}
+	}
+	for x := at.X - d; x < at.X+t.w+d; x++ {
+		see(x, at.Y-d)
+		see(x, at.Y+t.h-1+d)
+	}
+	for y := at.Y - d + 1; y < at.Y+t.h-1+d; y++ {
+		see(at.X-d, y)
+		see(at.X+t.w-1+d, y)
+	}
+	return dark*10 >= all*8
+}
 
 type reading struct {
 	name        string // empty when no box is open
@@ -223,6 +258,13 @@ func readAt(s *plane, scale float64, within image.Rectangle) reading {
 			r.second, r.secondScore = t.name, c
 		}
 	}
+	if r.score >= unsure {
+		for i, t := range titles {
+			if t.name == r.name && !onPanel(s, at(i, scale), r.at, scale) {
+				return reading{scale: scale}
+			}
+		}
+	}
 	if r.score < sure || r.score-r.secondScore < lead {
 		r.unsure = r.score >= unsure
 		if !r.unsure {
@@ -233,40 +275,63 @@ func readAt(s *plane, scale float64, within image.Rectangle) reading {
 }
 
 // find looks over a whole screen for any of the titles, at any size from about half to four times the pictures'.
-func find(img *image.RGBA) (place, reading, bool) {
+func find(img *image.RGBA) (place, reading, bool) { return search(img, .6, 4) }
+
+// follow looks for a title that has moved up or down, in a picture of the column.
+func follow(img *image.RGBA, scale float64) (place, reading, bool) {
+	return search(img, scale*.94, scale*1.06, scale)
+}
+
+// search tries the sizes it's given, or else the ones that fit the width of what it finds.
+func search(img *image.RGBA, least, most float64, sizes ...float64) (place, reading, bool) {
+	const edge = 6 // room around what it finds
 	p := yellow(img)
 	var best reading
 	var where place
 	for _, box := range clumps(p) {
 		w, h := float64(box.Dx()), float64(box.Dy())
+		s := newPlane(box.Dx()+2*edge, box.Dy()+2*edge)
+		s.light = make([]uint8, len(s.v))
+		for y := range s.h {
+			for x := range s.w {
+				if sx, sy := box.Min.X+x-edge, box.Min.Y+y-edge; sx >= 0 && sy >= 0 && sx < p.w && sy < p.h {
+					s.v[y*s.w+x], s.light[y*s.w+x] = p.v[sy*p.w+sx], p.light[sy*p.w+sx]
+				}
+			}
+		}
 		for i, t := range titles {
 			tw, th := float64(t.mask.w), float64(t.mask.h)
 			scale := w / tw
-			if scale < .5 || scale > 4 || h/th < scale*.8-.1 || h/th > scale*1.2+.1 {
+			if scale < least || scale > most || h/th < scale*.8-.1 || h/th > scale*1.2+.1 {
 				continue
 			}
-			s := newPlane(box.Dx()+8, box.Dy()+8)
-			for y := range s.h {
-				for x := range s.w {
-					if sx, sy := box.Min.X+x-4, box.Min.Y+y-4; sx >= 0 && sy >= 0 && sx < p.w && sy < p.h {
-						s.v[y*s.w+x] = p.v[sy*p.w+sx]
+			try := sizes
+			if len(try) == 0 {
+				try = []float64{scale, scale * .97, scale * 1.03}
+				for k, v := range try {
+					if math.Abs(v-1) < .03 {
+						try[k] = 1
 					}
 				}
 			}
-			for _, by := range []float64{1, .97, 1.03} {
-				try := scale * by
-				if math.Abs(try-1) < .03 {
-					try = 1
+			for _, by := range try {
+				c, pt := match(s, at(i, by), anywhere)
+				if c < unsure || !onPanel(s, at(i, by), pt, by) {
+					continue
 				}
-				c, pt := match(s, at(i, try), anywhere)
 				if c > best.score {
-					best = reading{name: t.name, score: c, scale: try}
-					where = place{box.Min.X - 4 + pt.X, box.Min.Y - 4 + pt.Y, try}
+					if best.name != t.name {
+						best.second, best.secondScore = best.name, best.score
+					}
+					best.name, best.score, best.scale = t.name, c, by
+					where = place{box.Min.X - edge + pt.X, box.Min.Y - edge + pt.Y, by}
+				} else if t.name != best.name && c > best.secondScore {
+					best.second, best.secondScore = t.name, c
 				}
 			}
 		}
 	}
-	return where, best, best.score >= sure
+	return where, best, best.score >= sure && best.score-best.secondScore >= lead
 }
 
 // clumps finds pieces of yellow that are close enough together, side by side, to be one line of lettering.

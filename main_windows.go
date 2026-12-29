@@ -86,9 +86,17 @@ func utf(s string) *uint16 {
 
 // camera copies parts of the screen.
 type camera struct {
+	tall       *camera // for the column, so the two sizes don't keep replacing each other
 	dc, bitmap uintptr
 	bits       unsafe.Pointer
 	w, h       int
+}
+
+func (c *camera) wide(r image.Rectangle) *image.RGBA {
+	if c.tall == nil {
+		c.tall = &camera{}
+	}
+	return c.tall.take(r)
 }
 
 func (c *camera) take(r image.Rectangle) *image.RGBA {
@@ -248,7 +256,7 @@ func (a *app) watch() {
 			if sim != was || area.Size() != wasArea.Size() {
 				found = false
 				var old spot
-				if b, err := os.ReadFile(file); sim != 0 && err == nil && json.Unmarshal(b, &old) == nil && old.W == area.Dx() && old.H == area.Dy() && old.Place.Scale > 0.4 && old.Place.Scale < 5 {
+				if b, err := os.ReadFile(file); sim != 0 && err == nil && json.Unmarshal(b, &old) == nil && old.W == area.Dx() && old.H == area.Dy() && old.Place.Scale >= .6 && old.Place.Scale < 5 {
 					at, found = old, true
 				}
 			}
@@ -380,6 +388,24 @@ func (a *app) watch() {
 			continue
 		}
 		r := read(yellow(img), at.Place.Scale)
+		if r.name == "" || r.unsure || r.score < .9 {
+			// Boxes aren't all the same height, so the title may have moved up or down. The picture starts at the column's
+			// top left corner.
+			if tall := at.Place.column().Add(area.Min).Intersect(area); !tall.Empty() {
+				if wide := cam.wide(tall); wide != nil {
+					var own rect
+					windowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&own)))
+					blank(wide, own.image().Sub(tall.Min))
+					if p, q, ok := follow(wide, at.Place.Scale); ok && q.score > r.score {
+						at.Place.Y = p.Y + tall.Min.Y - area.Min.Y
+						r = q
+						if moved := cam.take(at.Place.strip().Add(area.Min)); moved != nil {
+							img = moved
+						}
+					}
+				}
+			}
+		}
 		took := float64(time.Since(start).Microseconds()) / 1000
 		looks++
 		lookSum += took
@@ -552,7 +578,7 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader (test)"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.2 (test)"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
