@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestParse(t *testing.T) {
@@ -13,6 +14,8 @@ func TestParse(t *testing.T) {
 		bad  bool
 	}{
 		{args: []string{"-read"}, want: order{read: true}},
+		{args: []string{"-stay"}, want: order{stay: true}},
+		{args: []string{"-stay", "-read"}, bad: true},
 		{args: []string{"-open", "Fuel"}, want: order{open: "Fuel"}},
 		{args: []string{"-open", "pit stop adjustments"}, want: order{open: "Pit-Stop Adjustments"}},
 		{args: []string{"-open", "Weather", "-key", "ctrl+shift+w"}, want: order{open: "Weather", key: "ctrl+shift+w"}},
@@ -75,7 +78,7 @@ func (g *game) once() (string, error) {
 	}
 	return g.shown, g.err
 }
-func (g *game) rest() {}
+func (g *game) rest(time.Duration) {}
 func (g *game) press(string) error {
 	if g.presses++; g.open == g.box {
 		g.open = "None"
