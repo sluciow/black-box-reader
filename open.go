@@ -4,16 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type order struct {
 	read bool   // only say which box is open
+	stay bool   // answer another program, for as long as that runs
 	open string // the box to open
 	key  string // how, when it isn't what's set in the app
 }
 
 const usage = `Run it with nothing to open its window, or with:
   -read              say which black box is open
+  -stay              the same for another program, each time it asks
   -open Fuel         press Fuel's key, unless Fuel is already open
   -open Fuel -key F4 the same, with another key than the one set in the app`
 
@@ -41,6 +44,8 @@ func parse(args []string) (o order, err error) {
 		switch args[i] {
 		case "-read":
 			o.read = true
+		case "-stay":
+			o.stay = true
 		case "-open", "-key":
 			if i+1 == len(args) {
 				return o, errors.New(args[i] + " needs something after it.\n" + usage)
@@ -55,7 +60,13 @@ func parse(args []string) (o order, err error) {
 			return o, fmt.Errorf("%q isn't something it knows. If a box's name has a space, put it in quotes.\n%s", args[i], usage)
 		}
 	}
-	if o.read == (o.open != "") {
+	asked := 0
+	for _, is := range []bool{o.read, o.stay, o.open != ""} {
+		if is {
+			asked++
+		}
+	}
+	if asked != 1 {
 		return o, errors.New(usage)
 	}
 	if key != "" {
@@ -84,7 +95,7 @@ func boxNamed(s string) (string, error) {
 type opener interface {
 	once() (string, error)
 	press(string) error
-	rest() // a moment between looks
+	rest(time.Duration) // a moment between looks
 }
 
 // openBox presses the box's key only when it's certain that the box isn't open, because the same key closes it. When it
@@ -102,7 +113,7 @@ func openBox(o opener, want, key string) (string, error) {
 	}
 	// Waiting for it to show also keeps a quick second push of the button from closing it again.
 	for range 15 {
-		o.rest()
+		o.rest(60 * time.Millisecond)
 		if after, err := o.once(); err == nil && after == want {
 			return "Opened " + want + ".", nil
 		}

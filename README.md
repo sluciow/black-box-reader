@@ -49,6 +49,10 @@ needed: if Fuel is open it does nothing, and otherwise it presses Fuel's key onc
 From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for another key), and
 `BlackBoxReader.exe -read` prints the open box. Neither needs the window to be running.
 
+A program that asks often can start `BlackBoxReader.exe -stay` once and keep it, which saves starting it for every look. Send
+it `read` on a line of its own and it answers with the open box. `until Fuel` answers as soon as Fuel shows, or after a
+second with what's open then. An answer that starts with `! ` is why it can't tell. It closes when that program does.
+
 ## How it works
 
 1. **It finds iRacing's window** and takes a picture of it, like a screenshot.
@@ -61,7 +65,8 @@ From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for 
 4. **It follows a title that moves.** Boxes with more in them, like Weather, are taller, so their title sits higher. When
    the title isn't where it was, the program looks up and down from there, and then over the rest of the window.
 5. **It only looks when you push a button.** After pressing a box's key it looks a few more times, for up to a few seconds,
-   until the box shows. Then it closes. Nothing runs in between.
+   until the box shows. Then it closes. Nothing runs in between, unless another program keeps it ready with `-stay`. Then it
+   waits, without looking, until that program asks.
 
 `read.go` has all of that, and nothing in it needs Windows, so it's the part to borrow for your own project.
 
@@ -69,7 +74,7 @@ From a script, `BlackBoxReader.exe -open Fuel` does the same (add `-key F4` for 
 
 - **Triple screens?** It looks over iRacing's whole window, however wide, so the box can be on any of them.
 - **VR?** No. The black box has to be on a normal screen.
-- **Does it cost frame rate?** Nothing runs until you push a button.
+- **Does it cost frame rate?** It does nothing until you push a button.
 - **Does it touch the game?** It only looks at the screen. The only key it presses is the box's own, when you
   use a button that opens one. If you pick a SimHub role, it asks SimHub on your PC to press it. It doesn't connect to the
   internet.

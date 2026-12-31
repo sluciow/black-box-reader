@@ -215,6 +215,8 @@ type app struct {
 
 	last   lastLook
 	button bool // it's one of the buttons, not the window
+	cam    camera
+	later  chan func() // what can wait until it has answered, if anything can
 
 	mu sync.Mutex
 	s  state
@@ -297,7 +299,6 @@ func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
 	if m, _, _ := isMinimized.Call(sim); m != 0 {
 		return r, nil, errors.New("iRacing is minimized")
 	}
-	var cam camera
 	area := inside(sim)
 	at, ok := a.remembered(area)
 	own := image.Rectangle{}
@@ -320,9 +321,9 @@ func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
 			covered = over
 		}
 		if ok = !inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)); ok {
-			img, r = a.glance(&cam, &at.Place, area)
+			img, r = a.glance(&a.cam, &at.Place, area)
 			if seen = img != nil; r.unsure {
-				a.log.add(time.Now(), "not sure", r, 0, img)
+				a.write("not sure", r, 0, img)
 				return r, img, fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
 			}
 			ok = seen && r.name != ""
@@ -331,18 +332,63 @@ func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
 		}
 	}
 	if !ok { // nothing there, so look everywhere before saying that no box is open
-		p, q, found, problem := a.look(&cam, sim, area)
+		p, q, found, problem := a.look(&a.cam, sim, area)
 		if r = (reading{}); found {
 			r = q
 			a.keep(spot{p, area.Dx(), area.Dy()})
-			img = cam.take(p.strip().Add(area.Min))
+			img = a.cam.take(p.strip().Add(area.Min))
 		} else if problem != "" && !seen {
 			return r, nil, errors.New(problem)
 		} else if covered != "" {
 			return r, nil, errors.New(covered)
 		}
 	}
-	return r, img, a.logged(a.log.add(time.Now(), "looked", r, float64(time.Since(start).Microseconds())/1000, img))
+	return r, img, a.logged(a.write("looked", r, float64(time.Since(start).Microseconds())/1000, img))
+}
+
+// near looks only where the box usually shows, and doesn't log it. It's for a box that's about to open.
+func (a *app) near() (name string, known bool) {
+	sim := simWindow()
+	if sim == 0 {
+		return "", false
+	}
+	area := inside(sim)
+	at, ok := a.remembered(area)
+	if !ok {
+		return "", false
+	}
+	if s := at.Place.strip().Add(area.Min); inTheWay(sim, image.Pt(s.Min.X+s.Dx()/2, s.Min.Y+s.Dy()/2)) {
+		return "", false
+	}
+	_, r := a.glance(&a.cam, &at.Place, area)
+	if r.unsure {
+		return "", true
+	}
+	return orNone(r.name), true
+}
+
+// write logs a look, once the answer is out if someone is waiting for it.
+func (a *app) write(what string, r reading, look float64, img *image.RGBA) error {
+	now := time.Now()
+	if a.later == nil {
+		return a.log.add(now, what, r, look, img)
+	}
+	select {
+	case a.later <- func() { a.log.add(now, what, r, look, img) }:
+	default: // the disk can't keep up, and the answer matters more
+	}
+	return nil
+}
+
+// stay answers another program until that closes.
+func (a *app) stay() {
+	a.later = make(chan func(), 16)
+	go func() {
+		for f := range a.later {
+			f()
+		}
+	}()
+	stay(os.Stdin, os.Stdout, a, func() { os.Exit(0) }) // at once, or it would be in the way of an update
 }
 
 // logged lets a look go on when the log can't be written, and says so in the window.
@@ -358,6 +404,10 @@ func (a *app) obey(args []string) (string, error) {
 	o, err := parse(args)
 	if err != nil {
 		return "", err
+	}
+	if o.stay {
+		a.stay()
+		return "", nil
 	}
 	if o.read {
 		return a.once()
@@ -387,7 +437,7 @@ func (a *app) obey(args []string) (string, error) {
 	return say, err
 }
 
-func (a *app) rest() { time.Sleep(60 * time.Millisecond) }
+func (a *app) rest(d time.Duration) { time.Sleep(d) }
 
 // press presses a key in iRacing, the way a keyboard does. It won't if some other program would get it.
 // A SimHub role goes to SimHub instead.
@@ -769,7 +819,7 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.8"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.9"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return
