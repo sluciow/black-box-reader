@@ -2,11 +2,15 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 )
+
+// errNotSure is for a title it can almost read, such as one that's still opening.
+var errNotSure = errors.New("it isn't sure what's open")
 
 // watcher is what it takes to answer another program. The tests have a made-up one.
 type watcher interface {
@@ -18,6 +22,8 @@ type watcher interface {
 const (
 	between = 15 * time.Millisecond // between two looks for a box that's opening
 	enough  = time.Second           // by then it isn't going to show
+
+	betweenAll = 60 * time.Millisecond // the same when each look is over the whole window, which is more work
 )
 
 // stay answers another program for as long as that one runs, so it doesn't have to start this one for every look. Each
@@ -61,13 +67,18 @@ func answer(q string, w watcher) (string, error) {
 	return until(w, want)
 }
 
-// until looks at the box's usual place until want shows there. Only if it never does, it looks everywhere.
+// until looks at the box's usual place until want shows there, and everywhere if it never does. It also looks everywhere
+// while it doesn't know the place, because a box that's still opening isn't there to be found yet.
 func until(w watcher, want string) (string, error) {
 	for start := time.Now(); time.Since(start) < enough; {
 		w.rest(between)
 		name, known := w.near()
 		if !known {
-			break
+			var err error
+			if name, err = w.once(); err != nil && !errors.Is(err, errNotSure) {
+				return "", err // waiting won't help, such as when a window is over it
+			}
+			w.rest(betweenAll)
 		}
 		if name == want {
 			return want, nil
