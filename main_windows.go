@@ -324,7 +324,7 @@ func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
 			img, r = a.glance(&a.cam, &at.Place, area)
 			if seen = img != nil; r.unsure {
 				a.write("not sure", r, 0, img)
-				return r, img, fmt.Errorf("it isn't sure what's open. The best guess is %s", r.name)
+				return r, img, fmt.Errorf("%w. The best guess is %s", errNotSure, r.name)
 			}
 			ok = seen && r.name != ""
 		} else {
@@ -337,7 +337,7 @@ func (a *app) lookOnce() (r reading, img *image.RGBA, err error) {
 			r = q
 			a.keep(spot{p, area.Dx(), area.Dy()})
 			img = a.cam.take(p.strip().Add(area.Min))
-		} else if problem != "" && !seen {
+		} else if problem != "" && !(seen && problem == inFrontOfIt) {
 			return r, nil, errors.New(problem)
 		} else if covered != "" {
 			return r, nil, errors.New(covered)
@@ -496,6 +496,8 @@ func (a *app) press(key string) error {
 	return failed
 }
 
+const inFrontOfIt = "Another window is in front of iRacing. The black box can only be found where iRacing shows, so click iRacing first"
+
 // look searches iRacing's whole window for a title. The place it gives is counted from the window's corner.
 func (a *app) look(cam *camera, sim uintptr, area image.Rectangle) (p place, r reading, ok bool, problem string) {
 	img := cam.wide(area)
@@ -517,7 +519,7 @@ func (a *app) look(cam *camera, sim uintptr, area image.Rectangle) (p place, r r
 		r = reading{} // it's in another window, such as a picture of a black box
 	}
 	if a.hidden(sim, area) > .04 {
-		problem = "Another window is in front of iRacing. The black box can only be found where iRacing shows, so click iRacing first"
+		problem = inFrontOfIt
 	}
 	return p, r, false, problem
 }
@@ -819,7 +821,7 @@ func main() {
 	const style, onTop = 0x10CA0000, 0x8 // a title bar with close and minimize, shown, and it stays in front of the game
 	r := rect{0, 0, int32(viewW * me.canvas.Scale), int32(viewH * me.canvas.Scale)}
 	adjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, onTop)
-	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.9"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
+	h, _, err := createWindow.Call(onTop, uintptr(unsafe.Pointer(class.name)), uintptr(unsafe.Pointer(utf("Black box reader 0.10"))), style, 60, 60, uintptr(r.r-r.l), uintptr(r.b-r.t), 0, 0, 0, 0)
 	if h == 0 {
 		messageBox.Call(0, uintptr(unsafe.Pointer(utf("The window couldn't open: "+err.Error()))), uintptr(unsafe.Pointer(class.name)), 0)
 		return

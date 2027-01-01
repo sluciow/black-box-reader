@@ -15,11 +15,17 @@ type slowGame struct {
 	after   int // looks before it shows
 	unknown bool
 	err     error
+	slow    int // whole looks before it shows
 	nears   int
 	onces   int
 }
 
-func (g *slowGame) once() (string, error) { g.onces++; return g.open, g.err }
+func (g *slowGame) once() (string, error) {
+	if g.onces++; g.onces <= g.slow {
+		return "None", nil
+	}
+	return g.open, g.err
+}
 func (g *slowGame) near() (string, bool) {
 	if g.nears++; g.nears <= g.after {
 		return "None", !g.unknown
@@ -40,6 +46,8 @@ func TestStay(t *testing.T) {
 		{"waits for the box, without looking everywhere", "until Fuel\n", "Fuel\n", slowGame{open: "Fuel", after: 3}, 4, 0},
 		{"gives up, and then looks everywhere", "until Pit-Stop Adjustments\n", "Fuel\n", slowGame{open: "Fuel"}, many, 1},
 		{"looks everywhere when it doesn't know the place", "until Fuel\n", "Fuel\n", slowGame{open: "Fuel", unknown: true}, 1, 1},
+		{"waits for the box when it doesn't know the place", "until Fuel\n", "Fuel\n", slowGame{open: "Fuel", unknown: true, slow: 3}, 4, 4},
+		{"doesn't wait when it can't look", "until Fuel\n", "! a window is over it\n", slowGame{unknown: true, err: errors.New("a window is over it")}, 1, 1},
 		{"doesn't know the question", "open Fuel\n", "! \"open Fuel\" isn't something it knows\n", slowGame{}, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
